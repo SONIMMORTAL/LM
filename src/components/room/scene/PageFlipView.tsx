@@ -6,12 +6,16 @@ import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import {
     BufferGeometry,
     CanvasTexture,
+    CustomBlending,
     DoubleSide,
     Float32BufferAttribute,
     MeshBasicMaterial,
+    OneFactor,
+    OneMinusSrcAlphaFactor,
     PlaneGeometry,
     SRGBColorSpace,
     ShaderMaterial,
+    SrcAlphaFactor,
     type Group,
     type Material,
     type Mesh,
@@ -45,8 +49,16 @@ import { setContinuous } from "./Ticker";
  * halfway, or flick); click the outer edge to turn; click inside the page for `onPageClick`.
  * Reduced motion: no drags or peels, every move is a cut (the rig's `reduced`).
  *
- * Draw calls: two stacks, plus the leaf's two faces only while one is in the air, plus the
- * contact shadow. Nothing renders continuously: frames are requested only while something moves.
+ * Draw calls: two stacks, plus the leaf's two faces and its shadow only while one is in the air,
+ * plus the contact shadow. Nothing renders continuously: frames are requested only while
+ * something moves.
+ *
+ * Draw order, not height, keeps the two shadows off the paper (DRAW): both are blended in the
+ * opaque pass without writing depth, the contact shadow before the paper and the turn shadow
+ * between the paper and the leaf, so the pages always paint over the table's shadow and a leaf
+ * over its own. Heights can't do it: a magazine's pages read so far are a few tenths of a
+ * millimetre of paper over the table (less still where they dip into the gutter), below the
+ * contact shadow, which floats 0.8 mm up with a polygon offset to win against the table.
  */
 
 export interface FlipDims {
@@ -136,6 +148,27 @@ export interface PageFlipViewProps {
 
 /** The outer part of a page that turns it (fraction of the page width from the spine) */
 const TURN_ZONE = 0.6;
+
+/**
+ * Render orders in the opaque pass, after the room's own (0, where the boards and other parts
+ * stay): the contact shadow, the paper (stacks and the sheet under the left bundle), the turn
+ * shadow on the page under a turning leaf, the leaf
+ */
+const DRAW = { contact: 1, paper: 2, turnShadow: 3, leaf: 4 } as const;
+
+/**
+ * Blend a shadow (black, its strength in alpha) in the opaque pass, as NormalBlending would in
+ * the transparent one, so it keeps its place in DRAW instead of going after everything opaque
+ */
+function blendInOpaquePass(material: Material): void {
+    material.transparent = false;
+    material.blending = CustomBlending;
+    material.blendSrc = SrcAlphaFactor;
+    material.blendDst = OneMinusSrcAlphaFactor;
+    material.blendSrcAlpha = OneFactor;
+    material.blendDstAlpha = OneMinusSrcAlphaFactor;
+    material.depthWrite = false;
+}
 
 /**
  * Paper slab of unit height (scaled to the stack's thickness): top shows the page, sides the
@@ -301,12 +334,17 @@ function releaseShadowTexture(): void {
     }
 }
 
-/** The contact shadow's quad: 128 px texture with 24 px of blur margin round an 80 px body */
+/**
+ * The contact shadow's quad: 128 px texture with 24 px of blur margin round an 80 px body.
+ * Blended in the opaque pass (render it at DRAW.contact): what it lies under must draw after it
+ * to cover it, since it floats over the table and is pulled toward the camera to beat it
+ */
 export function useContactShadow(opacity = 0.55): { geometry: PlaneGeometry; material: MeshBasicMaterial } {
     const parts = useMemo(() => {
         const geometry = new PlaneGeometry(1, 1);
         geometry.rotateX(-Math.PI / 2);
-        const material = new MeshBasicMaterial({ map: acquireShadowTexture(), color: 0x000000, transparent: true, opacity, depthWrite: false, toneMapped: false });
+        const material = new MeshBasicMaterial({ map: acquireShadowTexture(), color: 0x000000, opacity, toneMapped: false });
+        blendInOpaquePass(material);
         material.name = "table-contact-shadow";
         material.polygonOffset = true;
         material.polygonOffsetFactor = -2;
@@ -374,11 +412,11 @@ function createTurnShadow(): { geometry: PlaneGeometry; material: ShaderMaterial
                 gl_FragColor = vec4(0.0, 0.0, 0.0, a * uStrength);
             }
         `,
-        transparent: true,
-        depthWrite: false,
         side: DoubleSide,
         toneMapped: false,
     });
+    // Under the leaf in the draw order (DRAW.turnShadow): it darkens the page, never the leaf lying down onto it
+    blendInOpaquePass(material);
     material.name = "page-turn-shadow";
     return { geometry, material };
 }
@@ -615,8 +653,9 @@ export function PageFlipView(props: PageFlipViewProps) {
                     u.uTo.value = Math.max(to, from + 0.001);
                     u.uEdge.value = edge;
                     u.uFade.value = fade;
-                    // Up to a quarter darker, most while the leaf is low over the page
-                    u.uStrength.value = 0.25 * Math.min(1, lift * 2.2) * (0.55 + 0.45 * Math.abs(over));
+                    // Up to a quarter darker, most while the leaf is low over the page; nothing at all
+                    // by the time it's hidden (lift 0.02), so it fades out as the leaf lands instead of popping
+                    u.uStrength.value = 0.25 * clamp01((lift - 0.02) * 2.25) * (0.55 + 0.45 * Math.abs(over));
                     ts.position.set(side * from, dims.board + (side > 0 ? thickness.right : thickness.left) + 0.0003, 0);
                     ts.scale.set(side * Math.max(to - from, 0.001), 1, dims.depth);
                 }
@@ -763,7 +802,7 @@ export function PageFlipView(props: PageFlipViewProps) {
 
     return (
         <group ref={place}>
-            <mesh ref={shadowMesh} geometry={shadow.geometry} material={shadow.material} raycast={noRaycast} renderOrder={-1} />
+            <mesh ref={shadowMesh} geometry={shadow.geometry} material={shadow.material} raycast={noRaycast} renderOrder={DRAW.contact} />
             <group ref={lift}>
                 <group ref={leftPivot} position={[0, total / 2, 0]}>
                     <group position={[0, -total / 2, 0]}>
@@ -771,11 +810,12 @@ export function PageFlipView(props: PageFlipViewProps) {
                             ref={leftStack}
                             geometry={parts.leftStack}
                             material={materials.left}
+                            renderOrder={DRAW.paper}
                             onPointerMove={onMove(-1)}
                             onPointerOut={onOut(-1)}
                             onPointerDown={onDown(-1)}
                         />
-                        <mesh ref={under} geometry={parts.under} material={materials.under} raycast={noRaycast} visible={false} />
+                        <mesh ref={under} geometry={parts.under} material={materials.under} renderOrder={DRAW.paper} raycast={noRaycast} visible={false} />
                         {props.left}
                     </group>
                 </group>
@@ -785,6 +825,7 @@ export function PageFlipView(props: PageFlipViewProps) {
                             ref={rightStack}
                             geometry={parts.rightStack}
                             material={materials.right}
+                            renderOrder={DRAW.paper}
                             onPointerMove={onMove(1)}
                             onPointerOut={onOut(1)}
                             onPointerDown={onDown(1)}
@@ -792,9 +833,9 @@ export function PageFlipView(props: PageFlipViewProps) {
                         {props.right}
                     </group>
                 </group>
-                <mesh ref={leafFront} geometry={parts.leaf.front} material={materials.leafFront} raycast={noRaycast} visible={false} />
-                <mesh ref={leafBack} geometry={parts.leaf.back} material={materials.leafBack} raycast={noRaycast} visible={false} />
-                <mesh ref={turnShadowMesh} geometry={turnShadow.geometry} material={turnShadow.material} raycast={noRaycast} visible={false} />
+                <mesh ref={leafFront} geometry={parts.leaf.front} material={materials.leafFront} renderOrder={DRAW.leaf} raycast={noRaycast} visible={false} />
+                <mesh ref={leafBack} geometry={parts.leaf.back} material={materials.leafBack} renderOrder={DRAW.leaf} raycast={noRaycast} visible={false} />
+                <mesh ref={turnShadowMesh} geometry={turnShadow.geometry} material={turnShadow.material} renderOrder={DRAW.turnShadow} raycast={noRaycast} visible={false} />
                 {props.frame}
             </group>
         </group>
