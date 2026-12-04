@@ -1,10 +1,18 @@
 "use client";
 "use no memo";
 
+import { STATIC_IMAGE_WIDTHS, staticImagePath } from "./static-images";
+
 /**
- * Art through Next's image optimizer, so WebGL gets same-origin, resized, recompressed bytes.
- * Widths must be one of Next's default imageSizes/deviceSizes and qualities one of
- * next.config `images.qualities`; anything else makes /_next/image answer 400.
+ * Where the room fetches a picture at a given width. It never goes through Vercel's image
+ * optimizer: on the free plan its monthly allowance runs out and it answers 402, which left
+ * covers and thumbnails blank. Instead:
+ * - local art uses the pre-sized copy from scripts/room/static-images.mts (the smallest one at
+ *   least `width` wide), or the original when no copy is wide enough;
+ * - merch renders under /room/merch are already cut to the sizes asked for;
+ * - YouTube thumbnails come straight from YouTube, which allows cross-origin use (loadImage
+ *   asks for it), so they can still become textures.
+ * The width and quality types stay as they were so callers don't change.
  */
 
 /** Next's default imageSizes + deviceSizes */
@@ -15,8 +23,11 @@ export type OptimizedWidth = (typeof OPTIMIZED_WIDTHS)[number];
 export type OptimizedQuality = 70 | 75 | 80 | 82 | 85 | 90;
 
 export function optimizedUrl(src: string, width: OptimizedWidth, quality: OptimizedQuality = 80): string {
-    if (src.startsWith("/_next/") || src.startsWith("data:") || src.startsWith("blob:")) return src;
-    return `/_next/image?url=${encodeURIComponent(src)}&w=${width}&q=${quality}`;
+    void quality;
+    if (!src.startsWith("/") || src.startsWith("/_next/") || src.startsWith("/room/merch/")) return src;
+    const widths = STATIC_IMAGE_WIDTHS[src];
+    const fit = widths?.find((available) => available >= width);
+    return fit ? staticImagePath(src, fit) : src;
 }
 
 /** The smallest allowed width that covers `pixels`, or the largest allowed one */

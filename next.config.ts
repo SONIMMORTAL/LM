@@ -61,6 +61,11 @@ const nextConfig: NextConfig = {
     ];
   },
   images: {
+    // Serve images as they are, without Vercel's on-the-fly resizing: on the free plan its
+    // monthly allowance ran out and every image it hadn't already resized answered 402 (blank
+    // covers and thumbnails). The 3D room uses its own pre-sized copies (public/room/img).
+    // On a paid Vercel plan this can go back to false for smaller downloads on the inner pages.
+    unoptimized: true,
     // Next 16 requires every quality used by next/image to be declared here;
     // undeclared values fall back and log a warning.
     qualities: [70, 75, 80, 82, 85, 90],

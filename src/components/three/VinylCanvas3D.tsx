@@ -12,8 +12,10 @@ import { cn } from "@/lib/utils";
  * gets the full-size copy, still through the optimizer so it arrives compressed.
  */
 function textureUrl(url: string, deckMode: boolean): string {
-  if (!url.startsWith("/") || url.startsWith("/_next/")) return url;
-  return `/_next/image?url=${encodeURIComponent(url)}&w=${deckMode ? 640 : 1920}&q=85`;
+  // Straight from the file: Vercel's optimizer is off (its free allowance ran out and it
+  // answered 402). The vinyl art is already a compressed webp under /vinyl-opt.
+  void deckMode;
+  return url;
 }
 
 export interface VinylCanvas3DProps {

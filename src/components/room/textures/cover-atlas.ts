@@ -27,6 +27,9 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
         const image = new Image();
         image.decoding = "async";
+        // Pictures from other sites (YouTube thumbnails) must be fetched with CORS, or the
+        // canvas they're drawn into can't become a texture
+        if (/^https?:\/\//.test(src)) image.crossOrigin = "anonymous";
         image.onload = () => resolve(image);
         image.onerror = () => reject(new Error(`Could not load ${src}`));
         image.src = src;
