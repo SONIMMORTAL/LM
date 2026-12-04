@@ -84,7 +84,7 @@ describe('site nav', () => {
         for (const path of ['/music', '/shop/product/1', '/bio', '/audiobook', '/download', '/administrator']) {
             assert.equal(showsSiteHeader(path), true, path);
         }
-        assert.equal(showsSiteFooter('/'), true);
+        assert.equal(showsSiteFooter('/'), false);
         assert.equal(showsSiteFooter('/admin/orders'), false);
         assert.equal(showsSiteFooter('/music'), true);
     });

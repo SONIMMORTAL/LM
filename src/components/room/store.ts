@@ -1104,7 +1104,10 @@ export function selectShotRequest(state: RoomState): ShotRequest | null {
 
 /** The stage's touch-action: a held item, a garment close up and an open book take every direction */
 export function selectTouchAction(state: RoomState): "none" | "pan-y" {
-    return state.focus === "inspect" || state.focus === "garment" || state.focus === "book" ? "none" : "pan-y";
+    // The home page is only the room (nothing scrolls under it), so the scene keeps every
+    // swipe: no page bounce or pull-to-refresh while flipping the crate or sliding the rack
+    void state;
+    return "none";
 }
 
 /**

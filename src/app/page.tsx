@@ -1,4 +1,3 @@
-import { HomeOverview } from "@/components/home/HomeOverview";
 import { LoafIntro } from "@/components/home/LoafIntro";
 import { RoomGate } from "@/components/room/RoomGate";
 import { getTracks } from "@/lib/tracks-server";
@@ -55,9 +54,10 @@ const structuredData = jsonLd([
 ]);
 
 /**
- * The home page is the 3D room, on desktops and phones alike: the intro film, then the room's
- * stage (RoomGate: the room, or its poster where it can't run), then the label, the new
- * releases and Loaf Magazine as ordinary text under it.
+ * The home page is the 3D room and nothing else, on desktops and phones alike: the intro film,
+ * then the room's stage (RoomGate: the room, or its poster where it can't run). Nothing scrolls
+ * under it; the crew, the bios and the releases are read in the room (the magazine, the crate,
+ * the counter) and on their own pages, which is where search engines find the text.
  */
 export default async function Home() {
     const tracks = await getTracks().catch(() => []);
@@ -70,7 +70,6 @@ export default async function Home() {
             />
             <LoafIntro />
             <RoomGate tracks={tracks} />
-            <HomeOverview />
         </>
     );
 }

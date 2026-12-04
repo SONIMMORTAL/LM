@@ -149,7 +149,7 @@ function syncHistory(): () => void {
 
 /**
  * The room itself, loaded only through load-room.ts once RoomGate has decided on it. It owns
- * the stage (100dvh, above HomeOverview), sets the store up from the gate's decision and the
+ * the stage (the whole page, 100dvh), sets the store up from the gate's decision and the
  * URL, keeps the store in step with the page (intro, player, cart, visibility, history), runs
  * the context-loss ladder and renders the purchase modals the HUD asks for.
  */
@@ -385,10 +385,9 @@ export function RoomExperience(props: RoomExperienceProps) {
                 <div
                     ref={layerRef}
                     className="absolute inset-0"
-                    // Vertical swipes over the scene still scroll the page to HomeOverview and the
-                    // footer while horizontal ones flip the crate or slide the rack; a lifted
-                    // item, a garment close up and the open book take every direction (drag to
-                    // turn, page corners). The HUD's panels keep their own scrolling
+                    // The page has nothing under the room, so the scene takes every swipe (flip the
+                    // crate, slide the rack, turn a case, a garment or a page). The HUD's panels
+                    // keep their own scrolling
                     style={{ touchAction }}
                 >
                     {inited && (

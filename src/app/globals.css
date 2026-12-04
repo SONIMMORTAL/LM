@@ -116,6 +116,13 @@
 }
 
 /* Over the 3D room the fixed grain layer would cost a full-screen composite on every canvas frame */
+/* The room is the whole home page: nothing scrolls past it, and no rubber-band or pull-to-refresh */
+html.room-active,
+html.room-active body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 html.room-active .film-grain {
   display: none;
 }

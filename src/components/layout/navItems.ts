@@ -86,7 +86,8 @@ export function showsSiteHeader(pathname: string | null | undefined): boolean {
     return path !== ROOM_HREF && !within(path, "/admin");
 }
 
-/** The footer also closes the room's page (under its overview copy), but never the admin */
+/** The footer closes the inner pages, never the room (nothing sits under it) or the admin */
 export function showsSiteFooter(pathname: string | null | undefined): boolean {
-    return !within(normalizePath(pathname), "/admin");
+    const path = normalizePath(pathname);
+    return path !== ROOM_HREF && !within(path, "/admin");
 }
