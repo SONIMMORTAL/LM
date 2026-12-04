@@ -13,7 +13,6 @@ import { CartProvider } from "@/context/CartContext";
 
 const MusicPlayer = dynamic(() => import("@/components/player/MusicPlayer").then(mod => mod.MusicPlayer));
 const CartSidebar = dynamic(() => import("@/components/shop/CartSidebar").then(mod => mod.CartSidebar));
-import { ThemeProvider } from "@/context/ThemeContext";
 import { cn } from "@/lib/utils";
 
 const geist = Geist({subsets:['latin'],variable:'--font-sans'});
@@ -88,7 +87,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" data-theme="light" className={cn("font-sans", geist.variable, bebasNeue.variable)} suppressHydrationWarning>
+    // One look across the site (no light/dark switch). suppressHydrationWarning stays because
+    // the intro's boot script and the room add classes to <html> before React hydrates.
+    <html lang="en" className={cn("font-sans", geist.variable, bebasNeue.variable)} suppressHydrationWarning>
       <head>
         <link rel="preconnect" href="https://www.youtube.com" />
         <link rel="preconnect" href="https://img.youtube.com" />
@@ -96,47 +97,42 @@ export default function RootLayout({
         <link rel="preconnect" href="https://bnjoouzcnxwdxcgcknoe.supabase.co" />
       </head>
       <body className={`${inter.variable} font-body antialiased`}>
-        <ThemeProvider>
-          <AuthProvider>
-            <CartProvider>
-              {/* Analytics Tracker */}
-              <AnalyticsTracker />
+        <AuthProvider>
+          <CartProvider>
+            {/* Analytics Tracker */}
+            <AnalyticsTracker />
 
-              {/* Film Grain Overlay */}
-              <div className="film-grain" aria-hidden="true" />
+            {/* Film Grain Overlay */}
+            <div className="film-grain" aria-hidden="true" />
 
-              {/* Site Header */}
-              <Header />
-              <CartSidebar />
+            {/* The shared header on every inner page (in the room, "/", its HUD is the header) */}
+            <Header />
+            <CartSidebar />
 
-              {/* Main Content */}
-              <main className="relative min-h-screen">
-                {children}
-              </main>
+            {/* Main Content (the header's skip link lands here) */}
+            <main id="main-content" tabIndex={-1} className="relative min-h-screen outline-none">
+              {children}
+            </main>
 
-              {/* Site Footer */}
-              <Footer />
+            {/* The shared footer */}
+            <Footer />
 
-              {/* Persistent Music Player - Dynamic Island */}
-              <MusicPlayer />
+            {/* Persistent Music Player - Dynamic Island */}
+            <MusicPlayer />
 
-              {/* Social Media Sidebar - REMOVED */}
-              {/* <SocialSidebar /> */}
-
-              {/* Toast Notifications */}
-              <Toaster
-                position="top-center"
-                toastOptions={{
-                  style: {
-                    background: "var(--color-noir-charcoal)",
-                    color: "var(--color-foreground)",
-                    border: "1px solid var(--color-noir-smoke)",
-                  },
-                }}
-              />
-            </CartProvider>
-          </AuthProvider>
-        </ThemeProvider>
+            {/* Toast Notifications */}
+            <Toaster
+              position="top-center"
+              toastOptions={{
+                style: {
+                  background: "var(--color-noir-charcoal)",
+                  color: "var(--color-foreground)",
+                  border: "1px solid var(--color-noir-smoke)",
+                },
+              }}
+            />
+          </CartProvider>
+        </AuthProvider>
       </body>
     </html>
   );

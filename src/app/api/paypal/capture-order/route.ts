@@ -40,6 +40,29 @@ export async function POST(request: NextRequest) {
 
         const data = await response.json();
 
+        // A buyer can make their own PayPal order in the browser for any amount; only a capture
+        // of exactly this album's price, in USD, earns a download link.
+        const capture = data?.purchase_units?.[0]?.payments?.captures?.[0];
+        const captured = Number.parseFloat(capture?.amount?.value ?? "NaN");
+        const amountOk =
+            capture?.status === "COMPLETED" &&
+            capture?.amount?.currency_code === "USD" &&
+            Math.round(captured * 100) === Math.round(album.price * 100);
+        if (data.status === "COMPLETED" && !amountOk) {
+            console.error(`Album PayPal capture ${data.id} doesn't match ${album.name}: ${capture?.amount?.value} ${capture?.amount?.currency_code} (${capture?.status})`);
+            await sendAlbumPurchaseNotification({
+                albumName: `${album.name} (CHECK PAYPAL: amount didn't match, no link sent)`,
+                customerEmail,
+                amount: Number.isFinite(captured) ? captured : 0,
+                paymentMethod: "PayPal",
+                transactionId: data.id,
+            });
+            return NextResponse.json(
+                { error: "Your payment needs a quick check before we send the download. We'll email you." },
+                { status: 402 }
+            );
+        }
+
         if (data.status === "COMPLETED") {
             // Transaction successful!
 

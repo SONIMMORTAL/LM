@@ -7,6 +7,7 @@ import { CheckCircle, CreditCard, DollarSign, Loader2, X } from "lucide-react";
 import { PayPalButtons, PayPalScriptProvider } from "@paypal/react-paypal-js";
 import { chargeFor, checkBuyer, formatPrice, type ReleaseProduct } from "@/lib/releases";
 import { cn } from "@/lib/utils";
+import { PayPalDirectButton, PayPalDirectPending, usePayPalCheckoutMode, type DirectPayOrder } from "@/components/shop/PayPalDirect";
 
 const CASHTAG = process.env.NEXT_PUBLIC_CASHAPP_CASHTAG || "$LoafRecords";
 /** Quick picks for name-your-price; any amount from the floor up works */
@@ -24,7 +25,9 @@ const label = "mb-1.5 block font-mono text-[10px] font-bold uppercase tracking-[
 /**
  * Checkout for God Is Good (name your price, from $10) and the Audio Book ($25): who's buying,
  * then PayPal or Cash App. Either way Shadow gets a NEW SALE email with the buyer's name and
- * email and sends the files himself, which is what the thank-you screen promises.
+ * email and sends the files himself, which is what the thank-you screen promises. When the
+ * site's PayPal keys don't work, PayPal is "direct": the order is saved as awaiting payment and
+ * the buyer pays Shadow's PayPal on paypal.com; the NEW SALE email comes when he marks it Paid.
  */
 export function ReleasePurchaseModal({ release, onClose }: ReleasePurchaseModalProps) {
     const paypalClientId = process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID;
@@ -35,7 +38,12 @@ export function ReleasePurchaseModal({ release, onClose }: ReleasePurchaseModalP
     const [reference, setReference] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [done, setDone] = useState<{ amount: number } | null>(null);
+    const [done, setDone] = useState<{ amount: number; direct?: { order: DirectPayOrder; openedTab: boolean } } | null>(null);
+    // Smart Buttons only while the server's PayPal keys work; otherwise pay Shadow on paypal.com.
+    const { mode: paypalCheck, payTo } = usePayPalCheckoutMode(release !== null);
+    const [smartButtonsFailed, setSmartButtonsFailed] = useState(false);
+    const paypalMode =
+        paypalCheck === null ? null : paypalCheck === "automatic" && paypalClientId && !smartButtonsFailed ? "automatic" : "direct";
 
     // A fresh form each time it opens
     useEffect(() => {
@@ -128,7 +136,29 @@ export function ReleasePurchaseModal({ release, onClose }: ReleasePurchaseModalP
                             </button>
                         </div>
 
-                        {done ? (
+                        {done?.direct ? (
+                            <div className="space-y-4 p-6">
+                                <div className="text-center">
+                                    <h3 className="font-display text-3xl uppercase tracking-wide">Complete your PayPal payment</h3>
+                                    <p className="mt-1 text-sm text-[#61675E]">
+                                        {release.name} · {formatPrice(done.amount)}
+                                    </p>
+                                </div>
+                                <PayPalDirectPending
+                                    order={done.direct.order}
+                                    openedTab={done.direct.openedTab}
+                                    afterPayment={`he'll email ${release.deliverable} to you`}
+                                    email={email.trim()}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={onClose}
+                                    className="w-full rounded-xl bg-[#141714] py-3.5 font-mono text-xs font-bold uppercase tracking-[0.18em] text-white"
+                                >
+                                    Back to the music
+                                </button>
+                            </div>
+                        ) : done ? (
                             <div className="space-y-3 p-6 text-center">
                                 <CheckCircle className="mx-auto h-12 w-12 text-[#365332]" />
                                 <h3 className="font-display text-3xl uppercase tracking-wide">Thank you, {name.split(" ")[0]}!</h3>
@@ -205,7 +235,7 @@ export function ReleasePurchaseModal({ release, onClose }: ReleasePurchaseModalP
                                     <div className="grid grid-cols-2 gap-2">
                                         {(
                                             [
-                                                { id: "paypal", text: "PayPal / Card", Icon: CreditCard },
+                                                { id: "paypal", text: paypalMode === "automatic" ? "PayPal / Card" : "PayPal", Icon: CreditCard },
                                                 { id: "cashapp", text: "Cash App", Icon: DollarSign },
                                             ] as const
                                         ).map(({ id, text, Icon }) => (
@@ -226,12 +256,31 @@ export function ReleasePurchaseModal({ release, onClose }: ReleasePurchaseModalP
                                     </div>
                                 </div>
 
-                                {error && <p className="rounded-xl bg-[#9B2C1F]/10 px-3.5 py-2.5 text-sm text-[#9B2C1F]">{error}</p>}
+                                {error && <p role="alert" className="rounded-xl bg-[#9B2C1F]/10 px-3.5 py-2.5 text-sm text-[#9B2C1F]">{error}</p>}
 
                                 {!ready ? (
                                     <p className="rounded-xl border-2 border-dashed border-[#141714]/15 px-3.5 py-4 text-center text-sm text-[#61675E]">
                                         {"error" in buyer && (name || email) ? buyer.error : "Add your name and email to pay"}
                                     </p>
+                                ) : method === "paypal" && paypalMode === null ? (
+                                    <p role="status" className="flex min-h-[120px] items-center justify-center gap-2 text-sm text-[#61675E]">
+                                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Getting PayPal ready…
+                                    </p>
+                                ) : method === "paypal" && paypalMode === "direct" ? (
+                                    <PayPalDirectButton
+                                        amount={total}
+                                        payTo={payTo}
+                                        body={() =>
+                                            total === null
+                                                ? null
+                                                : { product: "release", releaseId: release.id, amount: total, customer: { name, email } }
+                                        }
+                                        onRecorded={(order, openedTab) => {
+                                            setError(null);
+                                            setDone({ amount: order.amount, direct: { order, openedTab } });
+                                        }}
+                                        onError={(message) => setError(message)}
+                                    />
                                 ) : method === "paypal" ? (
                                     <div className="min-h-[120px]">
                                         <PayPalScriptProvider options={{ clientId: paypalClientId || "sb", currency: "USD", intent: "capture" }}>
@@ -269,9 +318,19 @@ export function ReleasePurchaseModal({ release, onClose }: ReleasePurchaseModalP
                                                         setBusy(false);
                                                     }
                                                 }}
-                                                onError={() => setError("PayPal ran into a problem. Try again, or use Cash App.")}
+                                                onError={() => setError("PayPal ran into a problem. Try again, pay on PayPal.com below, or use Cash App.")}
                                             />
                                         </PayPalScriptProvider>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setSmartButtonsFailed(true);
+                                                setError(null);
+                                            }}
+                                            className="mt-2 w-full text-center text-xs font-bold text-[#365332] underline underline-offset-2 hover:text-[#141714]"
+                                        >
+                                            Trouble with the PayPal button? Pay on PayPal.com instead
+                                        </button>
                                         {busy && (
                                             <p className="mt-2 flex items-center justify-center gap-2 text-sm text-[#61675E]">
                                                 <Loader2 className="h-4 w-4 animate-spin" /> Confirming your payment…

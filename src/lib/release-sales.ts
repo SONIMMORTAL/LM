@@ -76,12 +76,13 @@ async function recordSale(sale: Sale): Promise<boolean> {
 }
 
 /**
- * Everything that happens when a release sells: the NEW SALE email to Shadow (reply goes
- * straight to the buyer), a record in the orders list, and a thank-you to the buyer where the
- * email service allows it. The sale is logged in full too, so nothing's lost if email is down.
+ * The emails for a sale: the NEW SALE email to Shadow (reply goes straight to the buyer) and a
+ * thank-you to the buyer where the email service allows it. Also used when Shadow marks a
+ * direct-pay PayPal order Paid in the admin (that order is already in the orders list).
  */
-export async function completeSale(sale: Sale): Promise<{ notified: boolean; recorded: boolean }> {
-    console.log("NEW SALE", JSON.stringify({
+export async function announceSale(sale: Sale): Promise<{ notified: boolean }> {
+    // console.warn (not log) so this backup record survives the production console stripping.
+    console.warn("NEW SALE", JSON.stringify({
         release: sale.release.id,
         buyer: sale.buyerName,
         email: sale.buyerEmail,
@@ -92,10 +93,7 @@ export async function completeSale(sale: Sale): Promise<{ notified: boolean; rec
     }));
 
     const announcement = newSaleEmail(sale);
-    const [notified, recorded] = await Promise.all([
-        sendEmail({ to: SALES_INBOX, replyTo: sale.buyerEmail, ...announcement }),
-        recordSale(sale),
-    ]);
+    const notified = await sendEmail({ to: SALES_INBOX, replyTo: sale.buyerEmail, ...announcement });
 
     const thanks = `Thank you for buying ${sale.release.name} (${formatPrice(sale.amount)}). Shadow will email your files to ${sale.buyerEmail} shortly.`;
     void sendEmail({
@@ -105,5 +103,14 @@ export async function completeSale(sale: Sale): Promise<{ notified: boolean; rec
         html: `<p>Hey ${escapeHtml(sale.buyerName)},</p><p>${escapeHtml(thanks)}</p><p>Loaf Records</p>`,
     });
 
+    return { notified };
+}
+
+/**
+ * Everything that happens when a release sells: the emails (announceSale), and a record in the
+ * orders list. The sale is logged in full too, so nothing's lost if email is down.
+ */
+export async function completeSale(sale: Sale): Promise<{ notified: boolean; recorded: boolean }> {
+    const [{ notified }, recorded] = await Promise.all([announceSale(sale), recordSale(sale)]);
     return { notified, recorded };
 }

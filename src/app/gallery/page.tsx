@@ -39,8 +39,9 @@ export default function GalleryPage() {
                 </div>
             </header>
 
-            {/* Big screens: the prints go up on a wall */}
-            <section aria-label="The wall" className="hidden px-6 lg:block">
+            {/* Big screens: the prints go up on a wall. `isolate` keeps the wall's own layers
+                (its z-60 vignette, a lifted print) under the fixed site header when you scroll. */}
+            <section aria-label="The wall" className="isolate hidden px-6 lg:block">
                 <div className="max-w-6xl mx-auto">
                     <PasteUpWall prints={galleryPrints} onOpen={openLightbox} />
                 </div>

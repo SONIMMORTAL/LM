@@ -1,22 +1,15 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import { generateAccessToken, PAYPAL_API_BASE } from "@/lib/paypal";
-
-// Album data for validation
-const ALBUMS: Record<string, { name: string; price: number }> = {
-    'the-commission': { name: 'The Commission', price: 9.99 },
-    'more-life': { name: 'More Life', price: 9.99 },
-    'lost-city': { name: 'Lost City', price: 9.99 },
-    'live-from-the-dungeon': { name: 'Live From The Dungeon', price: 9.99 },
-};
+// The one price list for albums sold through the site (capture and direct pay read it too)
+import { getAlbumBySlug } from "@/lib/albums";
 
 export async function POST(request: NextRequest) {
     try {
         const { albumName } = await request.json();
 
         // Validate album
-        const albumSlug = albumName.toLowerCase().replace(/\s+/g, '-');
-        const album = ALBUMS[albumSlug];
+        const albumSlug = String(albumName ?? "").toLowerCase().replace(/\s+/g, '-');
+        const album = getAlbumBySlug(albumSlug);
 
         if (!album) {
             return NextResponse.json(
@@ -37,6 +30,7 @@ export async function POST(request: NextRequest) {
                         value: album.price.toFixed(2),
                     },
                     description: `Digital Album: ${album.name}`,
+                    custom_id: albumSlug,
                 },
             ],
         };

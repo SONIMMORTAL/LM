@@ -1,8 +1,8 @@
-import HomeClient from "@/components/home/HomeClient";
 import { HomeOverview } from "@/components/home/HomeOverview";
+import { LoafIntro } from "@/components/home/LoafIntro";
+import { RoomGate } from "@/components/room/RoomGate";
 import { getTracks } from "@/lib/tracks-server";
 import { absoluteUrl } from "@/lib/site";
-import { getChannelUploads } from "@/lib/youtube-feed";
 import { LOAF_MUZIK } from "@/lib/crew";
 import { ALBUM_RELEASES } from "@/lib/discography";
 import { LOAF_MUZIK_ID, ORGANIZATION_ID, WEBSITE_ID, crewGraph, jsonLd, websiteNode } from "@/lib/structured-data";
@@ -54,11 +54,13 @@ const structuredData = jsonLd([
     },
 ]);
 
+/**
+ * The home page is the 3D room, on desktops and phones alike: the intro film, then the room's
+ * stage (RoomGate: the room, or its poster where it can't run), then the label, the new
+ * releases and Loaf Magazine as ordinary text under it.
+ */
 export default async function Home() {
-    const [tracks, uploads] = await Promise.all([
-        getTracks().catch(() => []),
-        getChannelUploads(),
-    ]);
+    const tracks = await getTracks().catch(() => []);
 
     return (
         <>
@@ -66,11 +68,9 @@ export default async function Home() {
                 type="application/ld+json"
                 dangerouslySetInnerHTML={{ __html: structuredData }}
             />
-            <HomeClient initialTracks={tracks} newRelease={uploads[0]} />
-            {/* Desktop only: on phones the landing is the whole page */}
-            <div className="hidden lg:block">
-                <HomeOverview />
-            </div>
+            <LoafIntro />
+            <RoomGate tracks={tracks} />
+            <HomeOverview />
         </>
     );
 }

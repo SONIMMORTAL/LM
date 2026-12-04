@@ -23,6 +23,8 @@ interface AlbumDetailsClientProps {
     accentColor: string;
     youtubeId?: string;
     price: number;
+    /** Carries a parental advisory */
+    explicit?: boolean;
     tracks: Track[];
     allTracks: Track[];
 }
@@ -37,6 +39,7 @@ export function AlbumDetailsClient({
     gradient,
     youtubeId,
     price,
+    explicit,
     tracks,
     allTracks
 }: AlbumDetailsClientProps) {
@@ -126,6 +129,17 @@ export function AlbumDetailsClient({
                                 </p>
                                 <div className="flex items-center justify-center lg:justify-start gap-4 text-sm text-noir-cloud">
                                     <span>{tracks.length} tracks</span>
+                                    {explicit && (
+                                        <>
+                                            <span>•</span>
+                                            <span
+                                                title="Explicit"
+                                                className="rounded border border-current px-1.5 py-px font-mono text-[10px] font-bold uppercase tracking-wider"
+                                            >
+                                                Explicit
+                                            </span>
+                                        </>
+                                    )}
                                     <span>•</span>
                                     <span className="text-foreground font-semibold">
                                         {price === 0 ? "FREE" : `$${price.toFixed(2)}`}
@@ -187,10 +201,18 @@ export function AlbumDetailsClient({
                                     return (
                                         <div
                                             key={track.id}
+                                            role="button"
+                                            tabIndex={0}
+                                            aria-label={`Play ${track.title}`}
                                             onMouseEnter={() => setHoveredTrack(track.id)}
                                             onMouseLeave={() => setHoveredTrack(null)}
                                             onClick={() => playTrack(track.id)}
-                                            className={`group relative flex items-center gap-4 p-4 rounded-xl cursor-pointer transition-all duration-300 ${isCurrentTrack
+                                            onKeyDown={(event) => {
+                                                if (event.key !== "Enter" && event.key !== " ") return;
+                                                event.preventDefault();
+                                                playTrack(track.id);
+                                            }}
+                                            className={`group relative flex items-center gap-4 p-4 rounded-xl cursor-pointer transition-all duration-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#365332] ${isCurrentTrack
                                                 ? "bg-gradient-to-r from-accent-cyan/15 to-transparent border-l-2 border-accent-cyan"
                                                 : "hover:bg-noir-slate/60"
                                                 }`}

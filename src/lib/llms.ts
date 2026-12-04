@@ -8,7 +8,7 @@
 import { absoluteUrl } from "./site.ts";
 import { CREW, LOAF_FAQ, LOAF_MUZIK, LOAF_RECORDS, PRESS, crewMemberPath, listNames } from "./crew.ts";
 import { ALBUM_RELEASES, albumGuests, albumTrackCredits, type CatalogueTrack } from "./discography.ts";
-import { creditedTitle } from "./credits.ts";
+import { billedArtists, creditedTitle } from "./credits.ts";
 import type { VideoTape } from "./video-tapes.ts";
 import type { ChannelUpload } from "./youtube-feed.ts";
 
@@ -25,7 +25,7 @@ const PAGES: Array<{ name: string; path: string; about: string }> = [
     { name: "God Is Good", path: "/music/god-is-good", about: "Shadow The Great's new album: 20-second previews of all 19 tracks, name your price from $10" },
     { name: "God Is Good Audio Book", path: "/audiobook", about: "the 12-chapter audio book, $25, a Loaf Records publication" },
     { name: "Videos", path: "/videos", about: "music videos, live performances and full mixtapes, newest upload first" },
-    { name: "Shop", path: "/shop", about: "official Loaf Wear & Loaf Records merch: apparel, vinyl and accessories, shipped worldwide" },
+    { name: "Shop", path: "/shop", about: "official Loaf Wear & Loaf Records merch: apparel, vinyl and accessories, shipped to the US, Canada, UK, Germany, France and Australia" },
     { name: "Films", path: "/loaf-films", about: "Loaf Films — Brooklyn music video & commercial production, bookings and packages" },
     { name: "Bio", path: "/bio", about: "the Loaf Muzik story, its members and common questions" },
     { name: "Blackbook", path: "/gallery", about: "the crew's art: blackbook pages, trailer and box truck pieces" },
@@ -59,12 +59,16 @@ export function buildLlmsTxt({ tracks, tapes, tapeTracklists, uploads }: LlmsInp
             album.released?.slice(0, 4),
             album.producer && `produced by ${album.producer}`,
             songs.length ? `${songs.length} tracks` : undefined,
+            album.explicit ? "explicit" : undefined,
         ].filter(Boolean);
-        const guests = albumGuests(songs);
+        const guests = albumGuests(songs, album.artist);
         add(`### [${album.name}](${absoluteUrl(`/music/${album.slug}`)})`, "", `${facts.join(" · ")}.${guests.length ? ` With ${listNames(guests)}.` : ""}`, "");
         if (album.about) add(...album.about, "");
         if (album.listen) add(`Listen: ${album.listen.map((link) => `[${link.service}](${link.url})`).join(" · ")}`, "");
-        songs.forEach((song, index) => add(`${index + 1}. ${creditedTitle(song)}`));
+        // A song that bills several artists names them all, as billed
+        songs.forEach((song, index) =>
+            add(`${index + 1}. ${creditedTitle(song)}${song.coArtists?.length ? ` by ${billedArtists(song).join(", ")}` : ""}`),
+        );
         if (songs.length) add("");
     }
 

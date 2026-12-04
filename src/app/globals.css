@@ -2,6 +2,8 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
+/* The site has one look and never sets .dark, so this keeps the shadcn primitives' dark:
+   utilities inert (without it Tailwind would follow the OS dark-mode setting). */
 @custom-variant dark (&:is(.dark *));
 
 /* ========================
@@ -72,37 +74,6 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* ========================
-   Optional Dark Mode Toggle Override
-   ======================== */
-html[data-theme="dark"] {
-  --color-background: #050505;
-  --color-foreground: #F5F5F5;
-
-  --color-noir-void: #050505;
-  --color-noir-charcoal: #1A1A1A;
-  --color-noir-slate: #2A2A2A;
-  --color-noir-smoke: #3A3A3A;
-  --color-noir-ash: #6A6A6A;
-  --color-noir-cloud: #A0A0A0;
-
-  --color-accent-cyan: #00D9FF;
-  --color-accent-cyan-muted: #00B8D9;
-  --color-accent-cyan-glow: rgba(0, 217, 255, 0.4);
-
-  --shadow-glow-sm: 0 0 10px rgba(0, 217, 255, 0.2);
-  --shadow-glow-md: 0 0 20px rgba(0, 217, 255, 0.3);
-  --shadow-glow-lg: 0 0 40px rgba(0, 217, 255, 0.4);
-}
-
-html[data-theme="dark"] .glass-card {
-  background: rgba(26, 26, 26, 0.85);
-}
-
-html[data-theme="dark"] .film-grain {
-  opacity: 0.03;
-}
-
 /* The tile is 1080px, drawn at 360px or less, so the camo stays sharp on 3x phone screens.
    It was upscaled from a 3x3 wrap of the original, so its edges still meet seamlessly. */
 .tiger-camo-strip {
@@ -144,6 +115,11 @@ html[data-theme="dark"] .film-grain {
   }
 }
 
+/* Over the 3D room the fixed grain layer would cost a full-screen composite on every canvas frame */
+html.room-active .film-grain {
+  display: none;
+}
+
 /* ========================
    Base Styles
    ======================== */
@@ -165,7 +141,8 @@ body {
   min-height: 100vh;
 }
 
-html:not([data-theme="dark"]) body {
+/* The site's one look: the washed tiger-camo paper under every page */
+html body {
   background-color: #FAF9F6;
   background-image:
     linear-gradient(rgba(250, 249, 246, 0.88), rgba(250, 249, 246, 0.90)),
@@ -332,7 +309,7 @@ html:not([data-theme="dark"]) body {
 }
 
 /* ========================
-   Dungeon Menu (Home)
+   Spinning vinyl and the bare-bulb lamp (player, /music decks, black book wall)
    ======================== */
 @keyframes vinylSpin {
   from { transform: rotate(0deg); }
@@ -380,21 +357,6 @@ html:not([data-theme="dark"]) body {
   .vinyl-rotor {
     animation: none;
   }
-}
-
-.dungeon-key {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.5rem;
-  height: 1.5rem;
-  padding: 0 0.3rem;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 0.3rem;
-  background: rgba(0, 0, 0, 0.55);
-  font-size: 9px;
-  line-height: 1;
-  color: rgba(244, 243, 238, 0.88);
 }
 
 /* Slim scrollbars for the lists that scroll inside a panel (player queue, tracklists).
@@ -491,11 +453,6 @@ html:not([data-theme="dark"]) body {
   to { transform: translateX(52%); }
 }
 
-/* Labels over the hero video: plain white, with a soft shadow so they read on any frame */
-.vhs-osd {
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
-}
-
 @keyframes eqBounce1 {
   0%, 100% { transform: scaleY(0.28); }
   50% { transform: scaleY(0.95); }
@@ -572,39 +529,6 @@ html:not([data-theme="dark"]) body {
   --sidebar-ring: oklch(0.708 0 0);
 }
 
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
-}
 
 @layer base {
   * {

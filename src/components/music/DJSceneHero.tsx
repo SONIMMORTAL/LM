@@ -213,7 +213,7 @@ export function DJSceneHero({
                         }}
                     />
 
-                    {/* Interactive Top-Right 3D Studio & Deck Mode Controls */}
+                    {/* Top right: inspect the vinyl, and the 3D/2D deck switch */}
                     <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
                         {onInspect3D && (
                             <button

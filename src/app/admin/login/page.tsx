@@ -12,7 +12,9 @@ function AdminLoginForm() {
     const [loading, setLoading] = useState(false);
     const router = useRouter();
     const searchParams = useSearchParams();
-    const from = searchParams.get("from") || "/admin";
+    // Only ever back into the admin: never follow ?from= off the site (open redirect).
+    const requested = searchParams.get("from") || "";
+    const from = /^\/admin(\/|$|\?)/.test(requested) ? requested : "/admin";
 
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
@@ -29,6 +31,11 @@ function AdminLoginForm() {
             if (res.ok) {
                 router.push(from);
                 router.refresh();
+            } else if (res.status === 429) {
+                setError("Too many tries. Wait 15 minutes and try again.");
+            } else if (res.status === 500) {
+                const data: { error?: string } = await res.json().catch(() => ({}));
+                setError(data.error || "Something went wrong");
             } else {
                 setError("Invalid email or password");
             }

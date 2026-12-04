@@ -1,135 +1,87 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRight, Music2 } from "lucide-react";
-import Letter3DSwap from "@/components/fancy/text/letter-3d-swap";
+import { usePathname } from "next/navigation";
+import { ArrowLeft, ArrowUp } from "lucide-react";
+import { LoafDeck } from "@/components/brand/LoafDeck";
 import { socialLinks } from "@/components/layout/socialLinks";
+import { CHIP, FOCUS, pillClass } from "@/components/layout/chrome";
+import { MORE_NAV, ROOM_HREF, SITE_NAV, navMatch, normalizePath, showsSiteFooter } from "@/components/layout/navItems";
 
-const navLinks = [
-    { href: "/", label: "Home" },
-    { href: "/music", label: "Music" },
-    { href: "/videos", label: "Videos" },
-    { href: "/shop", label: "Shop" },
-    { href: "/loaf-films", label: "Films" },
-    { href: "/gallery", label: "Blackbook" },
-    { href: "/bio", label: "Bio" },
-];
-
+/**
+ * The one compact footer, in the header's language: the camo strip, the near-black band,
+ * the way back to the room, the same section pills and the socials. It closes every page,
+ * the room's included (under its overview copy), and leaves room at the bottom for the
+ * floating player.
+ */
 export function Footer() {
+    const pathname = usePathname() ?? "/";
+    if (!showsSiteFooter(pathname)) return null;
+    const inRoom = normalizePath(pathname) === ROOM_HREF;
+
     return (
-        <>
-            {/* Phones end on the page itself; this only keeps the floating player off the last row */}
-            <div aria-hidden className="h-28 lg:hidden" />
+        <footer aria-label="Site footer" className="relative z-10 bg-[#141714] text-zinc-200">
+            <div aria-hidden className="tiger-camo-strip h-1.5 w-full" />
+            <div className="mx-auto max-w-6xl px-4 pb-32 pt-7 sm:px-6 lg:pb-28">
+                <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between lg:gap-8">
+                    <Link
+                        href={ROOM_HREF}
+                        aria-label={inRoom ? "Loaf Records: up to the room" : "Loaf Records: back to the room"}
+                        className={`group flex w-fit items-center gap-3 rounded-full ${FOCUS}`}
+                    >
+                        <LoafDeck size={40} />
+                        <span className="flex flex-col leading-none">
+                            <span className="font-display text-2xl tracking-[0.08em] text-white">LOAF RECORDS</span>
+                            <span className="mt-1 flex items-center gap-1 font-mono text-[9px] uppercase tracking-[0.3em] text-zinc-300 group-hover:text-[#9EC294]">
+                                {inRoom ? <ArrowUp className="h-2.5 w-2.5" aria-hidden /> : <ArrowLeft className="h-2.5 w-2.5" aria-hidden />}
+                                {inRoom ? "Up to the room" : "Back to the room"}
+                            </span>
+                        </span>
+                    </Link>
 
-            <footer aria-label="Loaf Records footer" className="relative z-10 hidden lg:block border-t-2 border-[#141714]/15 bg-white text-foreground">
-                {/* Tiger-stripe camo trim ribbon along the top edge */}
-                <div aria-hidden className="tiger-camo-strip h-1.5 w-full" />
-                {/* Subtle studio gradient */}
-                <div className="absolute inset-x-0 top-1.5 bottom-0 bg-gradient-to-t from-noir-slate/35 to-transparent pointer-events-none" />
-
-                <div className="relative max-w-7xl mx-auto px-4 sm:px-6 py-12 sm:py-16 safe-bottom">
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-12 mb-12">
-                        {/* Brand Column */}
-                        <div className="lg:col-span-2">
-                            <Link href="/" className="inline-block mb-4">
-                                <Letter3DSwap
-                                    mainClassName="text-2xl font-bold tracking-tight uppercase"
-                                    frontFaceClassName="text-foreground"
-                                    secondFaceClassName="text-accent-cyan"
-                                    rotateDirection="top"
-                                    staggerDuration={0.03}
-                                    staggerFrom="first"
-                                    transition={{ type: "spring", damping: 25, stiffness: 160 }}
-                                    loop={true}
-                                    loopDelay={5000}
-                                >
-                                    LOAF RECORDS
-                                </Letter3DSwap>
-                            </Link>
-
-                            {/* Social Links */}
-                            <div className="flex items-center gap-4 mt-2">
-                                {socialLinks.map((link) => (
-                                    <a
-                                        key={link.label}
-                                        href={link.href}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex h-11 w-11 items-center justify-center -m-2 text-noir-ash hover:text-accent-cyan transition-colors"
-                                        aria-label={link.label}
-                                    >
-                                        <link.icon className="w-5 h-5" />
-                                    </a>
-                                ))}
-                            </div>
-                        </div>
-
-                        {/* Shared navigation on every page, including the mobile home. */}
-                        <nav aria-label="Footer navigation">
-                            <h4 className="text-foreground font-semibold mb-4 uppercase tracking-wider text-sm">
-                                Navigate
-                            </h4>
-                            <ul className="space-y-1">
-                                {navLinks.map((link) => (
-                                    <li key={link.href}>
+                    <nav aria-label="Footer">
+                        <ul className="flex flex-wrap gap-1.5">
+                            {[...SITE_NAV, ...MORE_NAV].map((item) => {
+                                const match = navMatch(pathname, item);
+                                return (
+                                    <li key={item.href}>
                                         <Link
-                                            href={link.href}
-                                            className="inline-flex min-h-11 items-center text-noir-cloud hover:text-accent-cyan transition-colors"
+                                            href={item.href}
+                                            aria-current={match === "page" ? "page" : match === "section" ? "true" : undefined}
+                                            className={`${pillClass(Boolean(match))} ${match ? "" : "border border-white/15!"}`}
                                         >
-                                            {link.label}
+                                            {item.label}
                                         </Link>
                                     </li>
-                                ))}
-                            </ul>
-                        </nav>
+                                );
+                            })}
+                        </ul>
+                    </nav>
 
-                        {/* Music & Shop Column */}
-                        <div>
-                            <h4 className="text-foreground font-semibold mb-4 uppercase tracking-wider text-sm flex items-center gap-2">
-                                <Music2 className="w-4 h-4 text-accent-cyan" />
-                                Listen
-                            </h4>
-                            <Link
-                                href="/music"
-                                className="inline-flex min-h-11 items-center gap-2 text-noir-cloud hover:text-accent-cyan transition-colors font-medium group"
-                            >
-                                Stream the catalog
-                                <ArrowUpRight className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" />
-                            </Link>
-
-                            {/* Official Store Link */}
-                            <div className="mt-6 pt-4 border-t border-noir-smoke">
-                                <Link
-                                    href="/shop"
-                                    className="inline-flex min-h-11 items-center gap-2 text-accent-cyan hover:text-accent-cyanMuted transition-colors font-medium"
+                    <ul className="flex items-center gap-1.5" aria-label="Loaf Records socials">
+                        {socialLinks.map((link) => (
+                            <li key={link.label}>
+                                <a
+                                    href={link.href}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`${link.label} (opens in a new tab)`}
+                                    className={`${CHIP} w-11 justify-center px-0 md:w-9`}
                                 >
-                                    VISIT SHOP
-                                    <ArrowUpRight className="w-4 h-4" />
-                                </Link>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Bottom Bar */}
-                    <div className="pt-8 border-t border-noir-smoke flex flex-col sm:flex-row justify-between items-center gap-4">
-                        <p className="text-noir-ash text-sm">
-                            © {new Date().getFullYear()} Loaf Records. All rights reserved.
-                        </p>
-                        <div className="flex items-center gap-4 text-sm">
-                            <Link href="/loaf-films" className="inline-flex min-h-11 items-center text-noir-cloud hover:text-accent-cyan transition-colors">
-                                Films &amp; Bookings
-                            </Link>
-                            <span className="text-noir-smoke">•</span>
-                            <span className="text-noir-cloud">
-                                Brooklyn, NY
-                            </span>
-                        </div>
-                    </div>
-
-                    {/* Clearance so the floating player never parks on the last row */}
-                    <div aria-hidden className="h-28" />
+                                    <link.icon className="h-4 w-4" aria-hidden />
+                                </a>
+                            </li>
+                        ))}
+                    </ul>
                 </div>
-            </footer>
-        </>
+
+                <div className="mt-6 flex flex-col gap-1 border-t border-white/10! pt-4 font-mono text-[9px] uppercase tracking-[0.24em] text-zinc-400 sm:flex-row sm:items-center sm:justify-between">
+                    <p>© {new Date().getFullYear()} Loaf Records · Brooklyn, NY</p>
+                    <Link href="/loaf-films" className={`w-fit text-zinc-300 transition-colors hover:text-[#9EC294] ${FOCUS}`}>
+                        Films &amp; bookings
+                    </Link>
+                </div>
+            </div>
+        </footer>
     );
 }

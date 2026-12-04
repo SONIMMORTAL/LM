@@ -8,6 +8,7 @@ import {
     isCommissionAlbumName,
     normalizeCommissionTracks,
 } from '@/lib/commission-tracklist';
+import { findLoudestLoafTrackSpec, isLoudestLoafAlbumName, LOUDEST_LOAF_ALBUM_NAME } from '@/lib/loudest-loaf-tracklist';
 import { withoutUnfeatured } from '@/lib/credits';
 import { albumBySlug } from '@/lib/discography';
 
@@ -89,7 +90,13 @@ async function fetchTracksFromStorageForAlbums(albumsToFetch: AlbumConfig[]): Pr
             return [];
         }
 
-        const isCommission = isCommissionAlbumName(album.name);
+        // Albums whose titles, artists and order come from a tracklist of their own rather than
+        // their file names: The Commission, and Loudest Loaf (whose files don't name its artists)
+        const findSpec = isCommissionAlbumName(album.name)
+            ? (filename: string) => findCommissionTrackSpec({ filename })
+            : isLoudestLoafAlbumName(album.name)
+              ? findLoudestLoafTrackSpec
+              : undefined;
 
         const sortedFiles = files
             .filter(file => {
@@ -97,16 +104,16 @@ async function fetchTracksFromStorageForAlbums(albumsToFetch: AlbumConfig[]): Pr
                 return ext && audioExtensions.includes(ext);
             })
             .sort((a, b) => {
-                if (isCommission) {
-                    const posA = findCommissionTrackSpec({ filename: a.name })?.position ?? 999;
-                    const posB = findCommissionTrackSpec({ filename: b.name })?.position ?? 999;
+                if (findSpec) {
+                    const posA = findSpec(a.name)?.position ?? 999;
+                    const posB = findSpec(b.name)?.position ?? 999;
                     if (posA !== posB) return posA - posB;
                 }
                 return getTrackNumber(a.name) - getTrackNumber(b.name);
             });
 
         return sortedFiles.map((file, index) => {
-            const spec = isCommission ? findCommissionTrackSpec({ filename: file.name }) : undefined;
+            const spec = findSpec?.(file.name);
             const parsed = parseTrackName(file.name);
             const title = spec ? spec.title : parsed.title;
             const artist = spec ? spec.artist : parsed.artist;
@@ -230,10 +237,14 @@ async function loadTracks(): Promise<Track[]> {
  * data cache rather than re-listing every storage bucket on each request.
  * Admin writes call revalidateTracks() to publish immediately.
  */
-const getCachedTracks = unstable_cache(loadTracks, ['tracks-catalogue-v2'], {
+// v3: Loudest Loaf joined the catalogue, so nothing serves a listing cached without it
+const getCachedTracks = unstable_cache(loadTracks, ['tracks-catalogue-v3'], {
     revalidate: TRACKS_CACHE_SECONDS,
     tags: [TRACKS_CACHE_TAG],
 });
+
+/** Albums that joined the catalogue after God Is Good's previews, oldest first */
+const ADDED_LATER: readonly string[] = [LOUDEST_LOAF_ALBUM_NAME];
 
 /**
  * The playable catalogue: what the crate, the album pages and the page player
@@ -246,11 +257,17 @@ const getCachedTracks = unstable_cache(loadTracks, ['tracks-catalogue-v2'], {
  * God Is Good, sold through the site rather than streamed, joins as its 20-second
  * previews, so the crate, the record shop, the home page and the mini player show it
  * like every other album. They go on the end, so saved player positions still point
- * at the same songs.
+ * at the same songs; the albums added since (ADDED_LATER) go on after them for the
+ * same reason.
  */
 export async function getTracks(): Promise<Track[]> {
-    const tracks = await getCachedTracks();
-    return [...tracks.filter((track) => !isVideoTapeAlbum(track.album)), ...previewTracks()].map(withoutUnfeatured);
+    const tracks = (await getCachedTracks()).filter((track) => !isVideoTapeAlbum(track.album));
+    const addedLater = (track: Track) => ADDED_LATER.includes(track.album ?? '');
+    return [
+        ...tracks.filter((track) => !addedLater(track)),
+        ...previewTracks(),
+        ...ADDED_LATER.flatMap((album) => tracks.filter((track) => track.album === album)),
+    ].map(withoutUnfeatured);
 }
 
 /** The 20-second previews of the albums sold through the site, as catalogue rows */
@@ -289,4 +306,6 @@ export function revalidateTracks() {
     revalidatePath('/music');
     revalidatePath('/music/[slug]', 'page');
     revalidatePath('/videos');
+    // The home page's room reads the catalogue too
+    revalidatePath('/');
 }

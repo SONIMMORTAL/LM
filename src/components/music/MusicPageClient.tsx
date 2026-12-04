@@ -16,6 +16,7 @@ const GOD_IS_GOOD = RELEASES["god-is-good"];
 // Album name → edge-trimmed lightweight deluxe-vinyl WebP render (spins on the DJ decks)
 const ALBUM_VINYLS: Record<string, string> = {
     "God Is Good": "/vinyl-opt/god-is-good-deluxe-vinyl-hd.webp",
+    "Loudest Loaf": "/vinyl-opt/loudest-loaf-deluxe-vinyl-hd.webp",
     "The Commission": "/vinyl-opt/THE-COMMISSION-7-deluxe-vinyl-hd.webp",
     "Lost City": "/vinyl-opt/LC1-2-deluxe-vinyl-hd.webp",
     "More Life": "/vinyl-opt/MORE-LIFE-VINYL-5-deluxe-vinyl-hd.webp",
@@ -104,6 +105,16 @@ export function MusicPageClient({ initialTracks }: MusicPageClientProps) {
             tracks: tracks.filter((t) => t.album === GOD_IS_GOOD.name),
             price: GOD_IS_GOOD.minPrice,
             nameYourPrice: true,
+        },
+        // Rah Tha Ruler's album, streaming from its own bucket (lib/loudest-loaf-tracklist)
+        {
+            name: "Loudest Loaf",
+            artist: "Rah Tha Ruler",
+            cover: "/loudest-loaf-cover.jpg",
+            gradient: "from-red-600/20 via-sky-400/10 to-zinc-900/20",
+            accentColor: "red",
+            tracks: tracks.filter((t) => t.album === "Loudest Loaf"),
+            price: 9.99,
         },
         {
             name: "The Commission",

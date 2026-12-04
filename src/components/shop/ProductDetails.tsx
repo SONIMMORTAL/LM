@@ -77,7 +77,7 @@ const sizeCharts: Record<string, SizeChart> = {
         headers: ["Metric", "Fit Details"],
         rows: [
             ["Standard", "One size fits most, adjustable features included."],
-            ["Shipping", "Worldwide flat-rate tracking provided."]
+            ["Shipping", "Tracked shipping to the US, Canada, UK, Germany, France and Australia, priced at checkout."]
         ]
     }
 };
@@ -412,7 +412,7 @@ export function ProductDetails({ product }: ProductDetailsProps) {
                             )}
                         </button>
                         <p className="text-center text-xs text-noir-cloud tracking-wide">
-                            Secure payment options. Flat-rate tracked shipping worldwide.
+                            Secure checkout with PayPal, card or Cash App. Tracked shipping, priced at checkout.
                         </p>
                     </div>
 

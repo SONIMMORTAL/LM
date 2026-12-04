@@ -6,8 +6,9 @@ const nextConfig: NextConfig = {
   reactStrictMode: false, // Disabled due to Supabase auth lock issues in dev
   reactCompiler: true,
   compiler: {
-    // Strip console.logs in production, but keep errors for debugging
-    removeConsole: process.env.NODE_ENV === "production" ? { exclude: ["error"] } : false,
+    // Strip console.log/info in production, but keep errors and warnings (missing keys,
+    // pending PayPal captures, the NEW SALE backup record) so they reach the server logs.
+    removeConsole: process.env.NODE_ENV === "production" ? { exclude: ["error", "warn"] } : false,
   },
   async headers() {
     // Set here rather than in the proxy so these also cover static assets and
@@ -22,7 +23,9 @@ const nextConfig: NextConfig = {
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
-          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+          // same-origin-allow-popups (not same-origin): the PayPal buyer login opens in a
+          // popup that must be able to message back to the page that opened it.
+          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin-allow-popups' },
         ],
       },
     ];
@@ -37,6 +40,13 @@ const nextConfig: NextConfig = {
       {
         source: '/stoop',
         destination: '/vip',
+        permanent: true,
+      },
+      // Contact was merged into Films: its booking form. A real 308 here rather than
+      // redirect() in the page (see the note below), which also tripped React's dev timings.
+      {
+        source: '/contact',
+        destination: '/loaf-films#booking',
         permanent: true,
       },
       // Video-only tapes used to have album pages; send old links and search

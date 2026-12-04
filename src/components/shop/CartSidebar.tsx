@@ -3,10 +3,8 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Minus, Plus, Trash2, ShoppingBag, ArrowRight } from "lucide-react";
 import Image from "next/image";
-import Link from "next/link";
 import { useCart } from "@/context/CartContext";
-import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckoutModal } from "./CheckoutModal";
 
 export function CartSidebar() {
@@ -24,6 +22,56 @@ export function CartSidebar() {
     const handleCheckout = () => {
         setIsCheckoutOpen(true);
     };
+
+    // A dialog: focus goes in when it opens and back to whatever opened it (the room's or the
+    // header's Bag) when it closes; Tab stays inside it; Esc closes it unless the checkout is
+    // open over it (the checkout then owns the keyboard)
+    const closeRef = useRef<HTMLButtonElement>(null);
+    const panelRef = useRef<HTMLDivElement>(null);
+    const checkoutOpenRef = useRef(isCheckoutOpen);
+    useEffect(() => {
+        checkoutOpenRef.current = isCheckoutOpen;
+    }, [isCheckoutOpen]);
+    useEffect(() => {
+        if (!isCartOpen) return;
+        const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const focusTimer = window.setTimeout(() => closeRef.current?.focus(), 50);
+        const onKey = (event: KeyboardEvent) => {
+            if (checkoutOpenRef.current) return;
+            if (event.key === "Escape") {
+                setIsCartOpen(false);
+                return;
+            }
+            if (event.key !== "Tab") return;
+            const panel = panelRef.current;
+            if (!panel) return;
+            const focusables = Array.from(
+                panel.querySelectorAll<HTMLElement>(
+                    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )
+            ).filter((el) => el.getClientRects().length > 0);
+            if (focusables.length === 0) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (!panel.contains(active)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus();
+            } else if (event.shiftKey && active === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && active === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => {
+            window.clearTimeout(focusTimer);
+            window.removeEventListener("keydown", onKey);
+            if (opener?.isConnected) opener.focus();
+        };
+    }, [isCartOpen, setIsCartOpen]);
 
     return (
         <>
@@ -43,6 +91,10 @@ export function CartSidebar() {
                         {/* Sidebar */}
                         <motion.div
                             key="cart-sidebar"
+                            ref={panelRef}
+                            role="dialog"
+                            aria-modal="true"
+                            aria-labelledby="cart-title"
                             initial={{ x: "100%" }}
                             animate={{ x: 0 }}
                             exit={{ x: "100%" }}
@@ -53,13 +105,16 @@ export function CartSidebar() {
                             <div className="flex items-center justify-between p-6 border-b border-noir-smoke bg-noir-void/50">
                                 <div className="flex items-center gap-3">
                                     <ShoppingBag className="w-5 h-5 text-accent-cyan" />
-                                    <h2 className="text-xl font-bold uppercase tracking-wider">Your Cart</h2>
+                                    <h2 id="cart-title" className="text-xl font-bold uppercase tracking-wider">Your Cart</h2>
                                     <span className="bg-noir-slate px-2 py-1 rounded-full text-xs font-bold text-noir-cloud">
                                         {cart.reduce((acc, item) => acc + item.quantity, 0)} items
                                     </span>
                                 </div>
                                 <button
+                                    ref={closeRef}
+                                    type="button"
                                     onClick={() => setIsCartOpen(false)}
+                                    aria-label="Close the cart"
                                     className="p-2 hover:bg-noir-slate rounded-lg transition-colors text-noir-cloud hover:text-foreground"
                                 >
                                     <X className="w-6 h-6" />
@@ -114,6 +169,8 @@ export function CartSidebar() {
                                                             {item.name}
                                                         </h3>
                                                         <button
+                                                            type="button"
+                                                            aria-label={`Remove ${item.name} from the cart`}
                                                             onClick={() => removeFromCart(item.id)}
                                                             className="text-noir-ash hover:text-red-400 transition-colors"
                                                         >
@@ -127,6 +184,8 @@ export function CartSidebar() {
                                                 <div className="flex items-center justify-between mt-3">
                                                     <div className="flex items-center gap-3 bg-noir-void rounded-lg p-1 border border-noir-smoke">
                                                         <button
+                                                            type="button"
+                                                            aria-label={`One fewer ${item.name}`}
                                                             onClick={() => updateQuantity(item.id, item.quantity - 1)}
                                                             className="p-1 hover:bg-noir-slate rounded-md transition-colors disabled:opacity-50"
                                                             disabled={item.quantity <= 1}
@@ -137,6 +196,8 @@ export function CartSidebar() {
                                                             {item.quantity}
                                                         </span>
                                                         <button
+                                                            type="button"
+                                                            aria-label={`One more ${item.name}`}
                                                             onClick={() => updateQuantity(item.id, item.quantity + 1)}
                                                             className="p-1 hover:bg-noir-slate rounded-md transition-colors"
                                                         >
@@ -169,7 +230,7 @@ export function CartSidebar() {
                                         </div>
                                     </div>
                                     <div className="pt-4 border-t border-noir-smoke/50 flex justify-between items-center">
-                                        <span className="text-lg font-bold text-foreground">Total</span>
+                                        <span className="text-lg font-bold text-foreground">Est. Total</span>
                                         <span className="text-xl font-bold text-accent-cyan">
                                             {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cartTotal)}
                                         </span>
@@ -182,7 +243,7 @@ export function CartSidebar() {
                                         <ArrowRight className="w-5 h-5" />
                                     </button>
                                     <p className="text-xs text-center text-noir-ash">
-                                        Secure checkout • Fast shipping
+                                        Final prices &amp; shipping are confirmed with Printful at checkout
                                     </p>
                                 </div>
                             )}

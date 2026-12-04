@@ -10,9 +10,15 @@ import { isFeatured, listNames } from "./crew.ts";
 export interface TrackCredits {
     /** The title with the feature credit taken out */
     title: string;
-    /** Whose song it is */
+    /** Whose song it is: the first name its artist field bills */
     main: string;
-    /** Everyone else credited, in the order given */
+    /**
+     * The other artists its artist field bills, when it lists several as artists rather than
+     * features ("Rah Tha Ruler, Shadow The Great, Pepito"): credited, never called features.
+     * Left out when there's just the one.
+     */
+    coArtists?: string[];
+    /** Everyone credited as a feature, in the order given */
     featured: string[];
 }
 
@@ -52,18 +58,37 @@ export function trackCredits(track: { title: string; artist: string }, albumArti
         main = inArtist[1].trim();
         names.push(...splitNames(inArtist[2]));
     }
+
+    // "Rah Tha Ruler, Shadow The Great, Pepito": artists billed together, first one first
+    const billed: string[] = [];
+    for (const name of main.split(/\s*,\s*/).map((part) => part.trim()).filter(Boolean)) {
+        if (!billed.some((seen) => sameName(seen, name))) billed.push(name);
+    }
+    if (billed.length > 1) main = billed[0];
     if (albumArtist) main = albumArtist;
+    const coArtists = billed.length > 1 ? billed.filter((name) => !sameName(name, main)) : [];
 
     const featured: string[] = [];
     for (const name of names) {
-        if (!sameName(name, main) && !featured.some((seen) => sameName(seen, name))) featured.push(name);
+        const known = sameName(name, main) || coArtists.some((artist) => sameName(artist, name));
+        if (!known && !featured.some((seen) => sameName(seen, name))) featured.push(name);
     }
-    return { title, main, featured };
+    return coArtists.length ? { title, main, coArtists, featured } : { title, main, featured };
 }
 
-/** Whether a name is credited on the song, as its artist or a feature */
+/** Everyone billed as an artist on the song, its main artist first */
+export function billedArtists(credits: TrackCredits): string[] {
+    return [credits.main, ...(credits.coArtists ?? [])];
+}
+
+/** Everyone credited on the song, as an artist or a feature */
+export function everyoneCredited(credits: TrackCredits): string[] {
+    return [...billedArtists(credits), ...credits.featured];
+}
+
+/** Whether a name is credited on the song, as an artist or a feature */
 export function isCredited(credits: TrackCredits, name: string): boolean {
-    return sameName(credits.main, name) || credits.featured.some((featured) => sameName(featured, name));
+    return everyoneCredited(credits).some((credited) => sameName(credited, name));
 }
 
 /** "Abel (feat. Rah Tha Ruler & Gradis Nice)", tidied */
@@ -91,6 +116,11 @@ export function withoutUnfeatured<T extends { title: string; artist: string }>(t
         const names = splitNames(inArtist[2]);
         const kept = names.filter(isFeatured);
         if (kept.length !== names.length) artist = kept.length ? `${inArtist[1]} feat. ${kept.join(", ")}` : inArtist[1];
+    } else if (artist.includes(",")) {
+        // Artists billed together ("Rah Tha Ruler, Shadow The Great, Pepito") follow the same rule
+        const names = artist.split(/\s*,\s*/).filter(Boolean);
+        const kept = names.filter(isFeatured);
+        if (kept.length && kept.length !== names.length) artist = kept.join(", ");
     }
 
     return title === track.title && artist === track.artist ? track : { ...track, title: title.trim(), artist };

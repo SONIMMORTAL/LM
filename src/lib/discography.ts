@@ -8,7 +8,7 @@
 
 import { isFeatured, isListedCollaborator, listNames } from "./crew.ts";
 import type { ReleaseId } from "./releases.ts";
-import { isCredited, trackCredits, type TrackCredits } from "./credits.ts";
+import { everyoneCredited, isCredited, trackCredits, type TrackCredits } from "./credits.ts";
 
 export interface AlbumRelease {
     slug: string;
@@ -21,8 +21,10 @@ export interface AlbumRelease {
     accentColor: string;
     youtubeId?: string;
     price: number;
-    /** ISO date, where it's on the record */
+    /** ISO date, where it's on the record: just the year ("2026") when that's all there is */
     released?: string;
+    /** Carries a parental advisory */
+    explicit?: boolean;
     producer?: string;
     /** The album's bio, a paragraph each: shown on its page and given to search engines */
     about?: string[];
@@ -85,6 +87,20 @@ export const ALBUM_RELEASES: AlbumRelease[] = [
         ],
         tracklist: GOD_IS_GOOD_TRACKS.map((title) => ({ title, artist: "Shadow The Great" })),
         sale: { release: "god-is-good", previews: GOD_IS_GOOD_TRACKS.map(previewFile) },
+    },
+    {
+        slug: "loudest-loaf",
+        name: "Loudest Loaf",
+        artist: "Rah Tha Ruler",
+        cover: "/loudest-loaf-cover.jpg",
+        gradient: "from-red-600/20 via-sky-400/10 to-zinc-900/20",
+        accentColor: "red",
+        price: 9.99,
+        released: "2026",
+        explicit: true,
+        about: [
+            "Rah Tha Ruler's 2026 album: 16 tracks, with Shadow The Great on 15 of them.",
+        ],
     },
     {
         slug: "lost-city",
@@ -199,15 +215,24 @@ export function albumTrackCredits(album: AlbumRelease, tracks: CatalogueTrack[])
     const rows = album.tracklist ?? tracks.filter((track) => track.album === album.name);
     return rows
         .map((track) => trackCredits(track, albumArtist))
-        .map((song) => ({ ...song, featured: song.featured.filter(isFeatured) }));
+        .map(({ coArtists, ...song }) => {
+            const billed = coArtists?.filter(isFeatured) ?? [];
+            return { ...song, ...(billed.length ? { coArtists: billed } : {}), featured: song.featured.filter(isFeatured) };
+        });
 }
 
-/** Everyone on an album other than its own artist, most-credited first */
-export function albumGuests(credits: TrackCredits[]): string[] {
+/**
+ * Everyone on an album other than its own artist, most-credited first: its features, and on
+ * an album whose songs bill several artists (Loudest Loaf), the others billed
+ */
+export function albumGuests(credits: TrackCredits[], albumArtist?: string): string[] {
     const counts = new Map<string, { name: string; count: number }>();
+    const own = albumArtist?.toLowerCase();
     for (const song of credits) {
-        for (const name of song.featured) {
+        const names = song.coArtists?.length ? everyoneCredited(song) : song.featured;
+        for (const name of names) {
             const key = name.toLowerCase();
+            if (key === own) continue;
             const entry = counts.get(key) ?? { name, count: 0 };
             entry.count += 1;
             counts.set(key, entry);
@@ -219,7 +244,7 @@ export function albumGuests(credits: TrackCredits[]): string[] {
 /** The album page's description: who made it, who's on it and what's on it */
 export function albumDescription(album: AlbumRelease, credits: TrackCredits[]): string {
     const year = album.released ? ` (${album.released.slice(0, 4)})` : "";
-    const guests = albumGuests(credits).slice(0, 4);
+    const guests = albumGuests(credits, album.artist).slice(0, 4);
     const withGuests = guests.length ? `, with ${listNames(guests)}` : "";
     const producer = album.producer ? ` Produced by ${album.producer}.` : "";
     const songs = credits.slice(0, 3).map((song) => song.title);
@@ -265,7 +290,7 @@ export function artistCollaborators(name: string, albums: ArtistAlbumCredit[]): 
     };
     for (const credit of albums) {
         if (credit.album.producer) count(credit.album.producer);
-        for (const song of credit.songs) [song.main, ...song.featured].forEach(count);
+        for (const song of credit.songs) everyoneCredited(song).forEach(count);
     }
     return [...counts.values()].sort((a, b) => b.count - a.count).map((entry) => entry.name);
 }

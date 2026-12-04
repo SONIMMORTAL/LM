@@ -1,8 +1,11 @@
+"use client";
+
 import Image from 'next/image';
-import { useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, CreditCard, DollarSign, Loader2, CheckCircle } from 'lucide-react';
 import { PayPalScriptProvider, PayPalButtons } from "@paypal/react-paypal-js";
+import { PayPalDirectButton, PayPalDirectPending, usePayPalCheckoutMode, type DirectPayOrder } from "@/components/shop/PayPalDirect";
 
 interface Album {
     name: string;
@@ -25,10 +28,30 @@ export function AlbumPurchaseModal({ isOpen, onClose, album }: AlbumPurchaseModa
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [success, setSuccess] = useState(false);
+    // Smart Buttons only while the server's PayPal keys work; otherwise pay Shadow on paypal.com.
+    const { mode: paypalCheck, payTo } = usePayPalCheckoutMode(isOpen);
+    const [smartButtonsFailed, setSmartButtonsFailed] = useState(false);
+    const [direct, setDirect] = useState<{ order: DirectPayOrder; openedTab: boolean } | null>(null);
+    const titleId = useId();
+
+    // Esc closes it, as it does every other dialog on the site
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === "Escape") onClose();
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [isOpen, onClose]);
 
     if (!isOpen || !album) return null;
 
-    const price = 9.99; // Hardcoded for now as per API
+    const paypalMode =
+        paypalCheck === null ? null : paypalCheck === "automatic" && paypalClientId && !smartButtonsFailed ? "automatic" : "direct";
+    const emailLooksValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+
+    // The album's price from lib/albums (what the server charges); every album is $9.99 today
+    const price = album.price ?? 9.99;
 
     // Cash App Submission
     const handleCashAppSubmit = async (e: React.FormEvent) => {
@@ -89,6 +112,9 @@ export function AlbumPurchaseModal({ isOpen, onClose, album }: AlbumPurchaseModa
                     />
 
                     <motion.div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby={titleId}
                         initial={{ scale: 0.95, opacity: 0, y: 20 }}
                         animate={{ scale: 1, opacity: 1, y: 0 }}
                         exit={{ scale: 0.95, opacity: 0, y: 20 }}
@@ -97,17 +123,32 @@ export function AlbumPurchaseModal({ isOpen, onClose, album }: AlbumPurchaseModa
                         <div className="relative h-48 bg-zinc-800 overflow-hidden">
                             <div className="absolute inset-0 bg-gradient-to-b from-transparent to-zinc-900 z-10" />
                             <Image src={album.cover} alt="" fill sizes="672px" quality={70} className="object-cover opacity-50 blur-sm" />
-                            <button onClick={onClose} className="absolute top-6 right-6 z-20 p-2 bg-black/50 hover:bg-black/70 rounded-full text-white/50 hover:text-white transition-colors">
+                            <button onClick={onClose} aria-label="Close" className="absolute top-6 right-6 z-20 p-2 bg-black/50 hover:bg-black/70 rounded-full text-white/50 hover:text-white transition-colors">
                                 <X size={24} />
                             </button>
                             <div className="absolute bottom-6 left-8 z-20">
-                                <h2 className="text-3xl font-bold text-white mb-1">{album.name}</h2>
+                                <h2 id={titleId} className="text-3xl font-bold text-white mb-1">{album.name}</h2>
                                 <p className="text-zinc-300 text-lg">Digital Album • ${price}</p>
                             </div>
                         </div>
 
                         <div className="p-8">
-                            {success ? (
+                            {direct ? (
+                                <div className="py-4 space-y-4">
+                                    <div className="text-center space-y-2">
+                                        <h3 className="text-xl font-bold text-white">Complete Your PayPal Payment</h3>
+                                        <p className="text-sm text-zinc-400">Order saved. Nothing is delivered until Shadow confirms the payment.</p>
+                                    </div>
+                                    <PayPalDirectPending
+                                        order={direct.order}
+                                        openedTab={direct.openedTab}
+                                        afterPayment="you'll get your download link by email"
+                                        email={email.trim()}
+                                        tone="dark"
+                                    />
+                                    <button onClick={onClose} className="mt-2 w-full py-3 px-4 bg-zinc-800 text-white rounded-xl">Close</button>
+                                </div>
+                            ) : success ? (
                                 <div className="text-center py-8 space-y-4">
                                     <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-green-500/10 text-green-500 mb-2">
                                         <CheckCircle size={32} />
@@ -143,7 +184,7 @@ export function AlbumPurchaseModal({ isOpen, onClose, album }: AlbumPurchaseModa
                                                 className={`flex flex-col items-center justify-center p-4 rounded-xl border transition-all ${paymentMethod === 'paypal' ? 'bg-white/5 border-white/20 text-white' : 'bg-zinc-950 border-zinc-800 text-zinc-500'}`}
                                             >
                                                 <CreditCard className="mb-2" size={24} />
-                                                <span className="text-sm font-medium">PayPal / Card</span>
+                                                <span className="text-sm font-medium">{paypalMode === 'automatic' ? 'PayPal / Card' : 'PayPal'}</span>
                                             </button>
                                             <button
                                                 type="button"
@@ -156,17 +197,34 @@ export function AlbumPurchaseModal({ isOpen, onClose, album }: AlbumPurchaseModa
                                         </div>
                                     </div>
 
-                                    {error && <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-sm text-red-500">{error}</div>}
+                                    {error && <div role="alert" className="p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-sm text-red-500">{error}</div>}
 
                                     {paymentMethod === 'paypal' && (
                                         <div className="min-h-[150px]">
-                                            {!email ? (
+                                            {!emailLooksValid ? (
                                                 <div className="text-center text-zinc-500 text-sm py-4">Please enter your email first</div>
+                                            ) : paypalMode === null ? (
+                                                <p role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-zinc-400">
+                                                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Getting PayPal ready…
+                                                </p>
+                                            ) : paypalMode === 'direct' ? (
+                                                <PayPalDirectButton
+                                                    amount={price}
+                                                    payTo={payTo}
+                                                    tone="dark"
+                                                    body={() => ({ product: 'album', albumName: album.name, customer: { email: email.trim() } })}
+                                                    onRecorded={(order, openedTab) => {
+                                                        setError(null);
+                                                        setDirect({ order, openedTab });
+                                                    }}
+                                                    onError={(message) => setError(message)}
+                                                />
                                             ) : (
+                                                <>
                                                 <PayPalScriptProvider options={{ clientId: paypalClientId || "sb", currency: "USD" }}>
                                                     <PayPalButtons
                                                         style={{ layout: "vertical", color: "blue", shape: "rect", label: "pay" }}
-                                                        createOrder={async (data, actions) => {
+                                                        createOrder={async () => {
                                                             try {
                                                                 const res = await fetch("/api/paypal/create-order", {
                                                                     method: "POST",
@@ -181,7 +239,7 @@ export function AlbumPurchaseModal({ isOpen, onClose, album }: AlbumPurchaseModa
                                                                 return "";
                                                             }
                                                         }}
-                                                        onApprove={async (data, actions) => {
+                                                        onApprove={async (data) => {
                                                             try {
                                                                 const res = await fetch("/api/paypal/capture-order", {
                                                                     method: "POST",
@@ -195,13 +253,27 @@ export function AlbumPurchaseModal({ isOpen, onClose, album }: AlbumPurchaseModa
                                                                 const details = await res.json();
                                                                 if (details.status === "COMPLETED") {
                                                                     setSuccess(true);
+                                                                } else {
+                                                                    setError(details.error || "The payment didn't go through. Please try again.");
                                                                 }
-                                                            } catch (err) {
+                                                            } catch {
                                                                 setError("Payment failed. Please try again.");
                                                             }
                                                         }}
+                                                        onError={() => setError("PayPal couldn't start right now. Try again, pay on PayPal.com below, or use Cash App.")}
                                                     />
                                                 </PayPalScriptProvider>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setSmartButtonsFailed(true);
+                                                        setError(null);
+                                                    }}
+                                                    className="mt-2 w-full text-center text-xs font-bold text-zinc-300 underline underline-offset-2 hover:text-white"
+                                                >
+                                                    Trouble with the PayPal button? Pay on PayPal.com instead
+                                                </button>
+                                                </>
                                             )}
                                         </div>
                                     )}

@@ -101,6 +101,7 @@ export default async function AlbumReleasePage({ params }: PageProps) {
                     accentColor={album.accentColor}
                     youtubeId={album.youtubeId}
                     price={album.price}
+                    explicit={album.explicit}
                     tracks={albumTracks}
                     allTracks={allTracks}
                 />

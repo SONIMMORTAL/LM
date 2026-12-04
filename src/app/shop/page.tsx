@@ -13,7 +13,7 @@ export const metadata: Metadata = {
     alternates: { canonical: "/shop" },
     title: "Shop — Official Merch",
     description:
-        "Browse the official Loaf Records merch store. Limited edition apparel, vinyl, accessories, and more from Shadow The Great. Worldwide shipping.",
+        "Browse the official Loaf Records merch store. Limited edition apparel, vinyl, accessories, and more from Shadow The Great. Tracked shipping to the US, Canada, UK, Germany, France and Australia.",
     openGraph: {
         url: "/shop",
         images: [

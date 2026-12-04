@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/supabase/admin-auth";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { parsePrintfulOrderIdFromItems } from "@/lib/shop-checkout";
+import { fulfilPaidOrder } from "@/lib/shop-orders";
 
 export const dynamic = 'force-dynamic';
 
@@ -25,11 +27,16 @@ export async function GET() {
 
         if (itemsError) throw itemsError;
 
-        // Combine orders with their items
-        const ordersWithItems = orders.map(order => ({
-            ...order,
-            items: orderItems.filter(item => item.order_id === order.id)
-        }));
+        // Combine orders with their items and recover Printful ID cleanly even if
+        // `orders.printful_order_id` column hasn't been added yet.
+        const ordersWithItems = orders.map(order => {
+            const items = orderItems.filter(item => item.order_id === order.id);
+            return {
+                ...order,
+                printful_order_id: order.printful_order_id ?? parsePrintfulOrderIdFromItems(items),
+                items,
+            };
+        });
 
         return NextResponse.json({ orders: ordersWithItems });
     } catch (error) {
@@ -62,6 +69,17 @@ export async function PATCH(request: NextRequest) {
             .eq("id", orderId);
 
         if (error) throw error;
+
+        // Orders that wait for Shadow to confirm the money (Cash App, direct-pay PayPal, a
+        // pending PayPal capture) are fulfilled only now that he marks them Paid: merch gets
+        // its Printful draft, a direct-pay album its download-link email, a direct-pay release
+        // the NEW SALE email. Each runs once, however often the order is set to Paid.
+        if (status === "paid") {
+            const outcome = await fulfilPaidOrder(String(orderId), request.nextUrl.origin);
+            if (outcome) {
+                return NextResponse.json({ success: true, ...outcome });
+            }
+        }
 
         return NextResponse.json({ success: true, message: `Order updated to ${status}` });
     } catch (error) {

@@ -1,6 +1,6 @@
 const SEEN = "hasSeenIntro";
 
-/** Phones and tablets get the 720p cut, desktops the 1080p: the hero tape's phone test */
+/** Phones and tablets get the 720p cut, desktops the 1080p: the room's own phone test (room/probe readPhoneViewport) */
 const PHONE_MEDIA = "(max-width: 1023px), (pointer: coarse)";
 const PHONE_FILM = "/intro/loaf-intro-mobile.mp4";
 const DESKTOP_FILM = "/intro/loaf-intro-desktop.mp4";
@@ -34,6 +34,8 @@ const START_MS = 3000;
 const BOOT = `(function () {
   var d = document.documentElement, c = d.classList;
   try { if (sessionStorage.getItem('${SEEN}')) { c.add('intro-seen'); return; } } catch (e) {}
+  // Data saver gets the poster room, so it doesn't get a ten-second film either
+  try { if (navigator.connection && navigator.connection.saveData) { c.add('intro-seen'); return; } } catch (e) {}
   c.add('intro-boot');
 
   var v = null, over = 0, playing = 0, fell = 0, watch = 0;

@@ -1,10 +1,33 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, ArrowLeft, Loader2, CheckCircle, MapPin, User, Mail, Phone } from "lucide-react";
-import { useState } from "react";
+import {
+    X,
+    ArrowLeft,
+    Loader2,
+    CheckCircle,
+    MapPin,
+    User,
+    CreditCard,
+    DollarSign,
+    Truck,
+} from "lucide-react";
+import { PayPalButtons, PayPalScriptProvider } from "@paypal/react-paypal-js";
 import { useCart } from "@/context/CartContext";
 import { toast } from "react-hot-toast";
+import { cn } from "@/lib/utils";
+import {
+    countryNeedsRegion,
+    normalizeCustomer,
+    normalizeShippingAddress,
+    postalExample,
+    SHIP_COUNTRIES,
+    SHIP_REGIONS,
+    type NormalizedShippingAddress,
+} from "@/lib/shop-address";
+import type { MerchShippingRate, ResolvedMerchItem } from "@/lib/shop-checkout";
+import { PayPalDirectButton, PayPalDirectPending, usePayPalCheckoutMode, type DirectPayOrder } from "./PayPalDirect";
 
 interface CheckoutModalProps {
     isOpen: boolean;
@@ -22,6 +45,36 @@ interface FormData {
     country: string;
 }
 
+type FieldName = keyof FormData;
+
+interface QuotedRate extends MerchShippingRate {
+    displayName: string;
+    total: number;
+    quoteToken: string;
+}
+
+interface ShippingQuote {
+    items: ResolvedMerchItem[];
+    subtotal: number;
+    currency: string;
+    address: NormalizedShippingAddress;
+    rates: QuotedRate[];
+    /** what the quote was computed for; a change to either invalidates it */
+    cartKey: string;
+    addressKey: string;
+}
+
+interface OrderComplete {
+    orderNumber: string | null;
+    total: number;
+    shippingCost: number;
+    method: "PayPal" | "Cash App";
+    /** paypal_direct: saved, buyer sent to PayPal to pay Shadow directly; not paid yet */
+    state: "paid" | "pending" | "cashapp" | "unrecorded" | "paypal_direct";
+    reference?: string;
+    direct?: { order: DirectPayOrder; openedTab: boolean };
+}
+
 const initialFormData: FormData = {
     name: "",
     email: "",
@@ -33,61 +86,199 @@ const initialFormData: FormData = {
     country: "US",
 };
 
+const CASHTAG = process.env.NEXT_PUBLIC_CASHAPP_CASHTAG || "$LoafRecords";
+const RESET_CODES = new Set(["PRICES_CHANGED", "QUOTE_EXPIRED", "CART_CHANGED"]);
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea, iframe, [tabindex]:not([tabindex="-1"])';
+
+function formatUsd(amount: number, currency = "USD") {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(amount);
+}
+
+function formatDeliveryWindow(min?: string, max?: string): string | null {
+    if (!min || !max) return null;
+    const parse = (d: string) => new Date(`${d}T12:00:00Z`);
+    const a = parse(min);
+    const b = parse(max);
+    if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return null;
+    const month = (d: Date) => d.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+    return month(a) === month(b)
+        ? `${month(a)} ${a.getUTCDate()}–${b.getUTCDate()}`
+        : `${month(a)} ${a.getUTCDate()} – ${month(b)} ${b.getUTCDate()}`;
+}
+
+function addressKeyOf(f: FormData): string {
+    return [f.street, f.city, f.state, f.zip, f.country].map((v) => v.trim().toUpperCase()).join("|");
+}
+
+function cartKeyOf(items: Array<{ productId: number; variantId: number; quantity: number }>): string {
+    return items
+        .map((i) => `${i.productId}:${i.variantId}x${i.quantity}`)
+        .sort()
+        .join("|");
+}
+
+class CheckoutError extends Error {
+    code?: string;
+    constructor(message: string, code?: string) {
+        super(message);
+        this.code = code;
+    }
+}
+
 export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
+    const paypalClientId = process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID;
     const { cart, cartTotal, clearCart, setIsCartOpen } = useCart();
+    // Smart Buttons only while the server's PayPal keys work; otherwise pay Shadow on paypal.com.
+    const { mode: paypalCheck, payTo } = usePayPalCheckoutMode(isOpen);
+    const [smartButtonsFailed, setSmartButtonsFailed] = useState(false);
+    const paypalMode =
+        paypalCheck === null ? null : paypalCheck === "automatic" && paypalClientId && !smartButtonsFailed ? "automatic" : "direct";
+    const dialogRef = useRef<HTMLDivElement>(null);
+
     const [formData, setFormData] = useState<FormData>(initialFormData);
+    const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
+
+    const [step, setStep] = useState<"address" | "payment">("address");
+    const [isQuoting, setIsQuoting] = useState(false);
+    const [quote, setQuote] = useState<ShippingQuote | null>(null);
+    const [selectedRateId, setSelectedRateId] = useState<string>("");
+
+    const [paymentMethod, setPaymentMethod] = useState<"paypal" | "cashapp">("paypal");
+    const [cashappReference, setCashappReference] = useState("");
+    const [paymentError, setPaymentError] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
-    const [orderComplete, setOrderComplete] = useState(false);
-    const [orderNumber, setOrderNumber] = useState("");
-    const [errors, setErrors] = useState<Partial<FormData>>({});
+    /** PayPal order ID -> signed payment token from create-order */
+    const paymentTokensRef = useRef(new Map<string, string>());
+
+    const [orderComplete, setOrderComplete] = useState<OrderComplete | null>(null);
+
+    const cartPayload = cart.map((item) => ({
+        productId: item.productId,
+        variantId: item.variantId,
+        quantity: item.quantity,
+    }));
+    const currentCartKey = cartKeyOf(cartPayload);
+    const currentAddressKey = addressKeyOf(formData);
+
+    // A quote only counts for the bag and address it was calculated for.
+    const quoteIsCurrent =
+        !!quote && quote.cartKey === currentCartKey && quote.addressKey === currentAddressKey;
+    const showPayment = step === "payment" && quoteIsCurrent;
+    const quoteWentStale = step === "payment" && !!quote && !quoteIsCurrent;
+
+    // Move focus into the dialog when it opens and give it back when it closes.
+    useEffect(() => {
+        if (!isOpen) return;
+        const previous = document.activeElement as HTMLElement | null;
+        const timer = window.setTimeout(() => {
+            const dialog = dialogRef.current;
+            (dialog?.querySelector<HTMLElement>("form input, form select") ?? dialog?.querySelector<HTMLElement>("button"))?.focus();
+        }, 60);
+        return () => {
+            window.clearTimeout(timer);
+            previous?.focus?.();
+        };
+    }, [isOpen]);
+
+    const focusField = (field: string) => {
+        window.setTimeout(() => {
+            dialogRef.current?.querySelector<HTMLElement>(`[name="${field}"]`)?.focus();
+        }, 0);
+    };
+
+    const resetQuote = (message?: string) => {
+        setQuote(null);
+        setStep("address");
+        setSelectedRateId("");
+        paymentTokensRef.current.clear();
+        if (message) {
+            setPaymentError(message);
+            toast.error(message);
+        }
+    };
+
+    const handleClose = () => {
+        if (orderComplete) {
+            setOrderComplete(null);
+            setCashappReference("");
+            setFormData(initialFormData);
+            setIsCartOpen(false);
+        }
+        // Never carry a quote over to the next time the checkout opens.
+        setQuote(null);
+        setStep("address");
+        setPaymentError(null);
+        paymentTokensRef.current.clear();
+        onClose();
+    };
+
+    const handleDialogKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.key === "Escape") {
+            e.stopPropagation();
+            handleClose();
+            return;
+        }
+        if (e.key !== "Tab" || !dialogRef.current) return;
+        const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+            (el) => el.offsetParent !== null || el.tagName === "IFRAME"
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+        }
+    };
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
-        setFormData((prev) => ({ ...prev, [name]: value }));
-        // Clear error on change
-        if (errors[name as keyof FormData]) {
+        setFormData((prev) => ({
+            ...prev,
+            [name]: value,
+            // Switching country clears a state that belonged to the old one.
+            ...(name === "country" ? { state: "" } : {}),
+        }));
+        if (errors[name as FieldName]) {
             setErrors((prev) => ({ ...prev, [name]: undefined }));
         }
     };
 
-    const validate = (): boolean => {
-        const newErrors: Partial<FormData> = {};
-
-        if (!formData.name.trim()) newErrors.name = "Name is required";
-        if (!formData.email.trim()) newErrors.email = "Email is required";
-        else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
-            newErrors.email = "Invalid email address";
-        }
-        if (!formData.phone.trim()) newErrors.phone = "Phone is required";
-        if (!formData.street.trim()) newErrors.street = "Address is required";
-        if (!formData.city.trim()) newErrors.city = "City is required";
-        if (!formData.state.trim()) newErrors.state = "State is required";
-        if (!formData.zip.trim()) newErrors.zip = "ZIP code is required";
-
+    const validateForm = (): boolean => {
+        const newErrors: Partial<Record<FieldName, string>> = {};
+        const customer = normalizeCustomer(formData);
+        if (!customer.ok) newErrors[customer.field as FieldName] = customer.error;
+        const address = normalizeShippingAddress(formData);
+        if (!address.ok) newErrors[address.field as FieldName] = address.error;
         setErrors(newErrors);
-        return Object.keys(newErrors).length === 0;
+        const order: FieldName[] = ["name", "email", "phone", "street", "city", "state", "zip", "country"];
+        const firstBad = order.find((f) => newErrors[f]);
+        if (firstBad) focusField(firstBad);
+        return !firstBad;
     };
 
-    const handleSubmit = async (e: React.FormEvent) => {
+    const handleCalculateShipping = async (e: React.FormEvent) => {
         e.preventDefault();
-
-        if (!validate()) {
-            toast.error("Please fill in all required fields");
+        if (!validateForm()) return;
+        if (cart.length === 0) {
+            toast.error("Your bag is empty");
             return;
         }
 
-        setIsSubmitting(true);
+        setIsQuoting(true);
+        setPaymentError(null);
+        const cartKeyAtRequest = currentCartKey;
+        const addressKeyAtRequest = currentAddressKey;
 
         try {
-            const response = await fetch("/api/checkout", {
+            const res = await fetch("/api/shop/shipping-rates", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                    customer: {
-                        name: formData.name,
-                        email: formData.email,
-                        phone: formData.phone,
-                    },
+                    name: formData.name,
                     shipping: {
                         street: formData.street,
                         city: formData.city,
@@ -95,313 +286,676 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                         zip: formData.zip,
                         country: formData.country,
                     },
-                    items: cart.map((item) => ({
-                        name: item.name,
-                        variantName: item.variantName,
-                        variantId: item.variantId, // Printful sync_variant_id
-                        quantity: item.quantity,
-                        price: item.price,
-                    })),
-                    subtotal: cartTotal,
-                    total: cartTotal,
+                    items: cartPayload,
                 }),
             });
 
-            const data = await response.json();
-
-            if (data.success) {
-                setOrderNumber(data.orderNumber);
-                setOrderComplete(true);
-                clearCart();
-                toast.success("Order placed successfully!");
-            } else {
-                toast.error(data.error || "Failed to place order");
+            const data = await res.json();
+            if (!res.ok) {
+                if (data.field) {
+                    setErrors((prev) => ({ ...prev, [data.field]: data.error }));
+                    focusField(data.field);
+                }
+                throw new Error(data.error || "Could not calculate shipping for this address.");
             }
-        } catch (error) {
-            console.error("Checkout error:", error);
-            toast.error("Something went wrong. Please try again.");
+
+            const rates: QuotedRate[] = data.rates || [];
+            setQuote({
+                items: data.items,
+                subtotal: data.subtotal,
+                currency: data.currency || "USD",
+                address: data.address,
+                rates,
+                cartKey: cartKeyAtRequest,
+                addressKey: addressKeyAtRequest,
+            });
+            setSelectedRateId(rates[0]?.id || "");
+            paymentTokensRef.current.clear();
+            setStep("payment");
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "Could not calculate shipping rates.";
+            toast.error(msg);
+            setPaymentError(msg);
+        } finally {
+            setIsQuoting(false);
+        }
+    };
+
+    const activeRate = (showPayment && quote?.rates.find((r) => r.id === selectedRateId)) || null;
+    const currency = quote?.currency || "USD";
+    const displaySubtotal = quote ? quote.subtotal : cartTotal;
+    const displayShipping = activeRate ? activeRate.rate : 0;
+    const displayTotal = activeRate ? activeRate.total : displaySubtotal;
+    const pricesUpdated = !!quote && Math.round(quote.subtotal * 100) !== Math.round(cartTotal * 100);
+
+    const customerPayload = () => ({ name: formData.name, email: formData.email, phone: formData.phone });
+
+    const handleDirectRecorded = (order: DirectPayOrder, openedTab: boolean) => {
+        setOrderComplete({
+            orderNumber: order.orderNumber,
+            total: order.amount,
+            shippingCost: order.shippingCost ?? displayShipping,
+            method: "PayPal",
+            state: "paypal_direct",
+            reference: order.orderNumber,
+            direct: { order, openedTab },
+        });
+        clearCart();
+        toast.success("Order saved. Finish paying on PayPal.");
+    };
+
+    const handleDirectError = (message: string, code?: string) => {
+        if (code && RESET_CODES.has(code)) {
+            resetQuote(message);
+        } else {
+            setPaymentError(message);
+            toast.error(message);
+        }
+    };
+
+    const handleCashAppSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!activeRate) return;
+        setPaymentError(null);
+        setIsSubmitting(true);
+
+        try {
+            const res = await fetch("/api/checkout", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    quoteToken: activeRate.quoteToken,
+                    customer: customerPayload(),
+                    items: cartPayload,
+                    paymentMethod: "cashapp",
+                    cashappReference,
+                }),
+            });
+
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                throw new CheckoutError(data.error || "Failed to place order", data.code);
+            }
+
+            setOrderComplete({
+                orderNumber: data.orderNumber,
+                total: data.total,
+                shippingCost: data.shippingCost,
+                method: "Cash App",
+                state: "cashapp",
+                reference: cashappReference,
+            });
+            clearCart();
+            toast.success("Order submitted! Awaiting Cash App verification.");
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "Something went wrong.";
+            if (err instanceof CheckoutError && err.code && RESET_CODES.has(err.code)) {
+                resetQuote(msg);
+            } else {
+                setPaymentError(msg);
+                toast.error(msg);
+            }
         } finally {
             setIsSubmitting(false);
         }
     };
 
-    const handleClose = () => {
-        if (orderComplete) {
-            setOrderComplete(false);
-            setOrderNumber("");
-            setFormData(initialFormData);
-            setIsCartOpen(false);
-        }
-        onClose();
-    };
-
     const inputClasses = (error?: string) =>
-        `w-full px-4 py-3 bg-noir-void border ${error ? "border-red-500" : "border-noir-smoke"
-        } rounded-lg text-foreground placeholder:text-noir-ash focus:outline-none focus:border-accent-cyan focus:ring-1 focus:ring-accent-cyan transition-colors`;
+        cn(
+            "w-full px-3.5 py-3 bg-white border-2 rounded-xl text-base text-[#141714] placeholder:text-[#61675E]/70 focus:outline-none transition-colors",
+            error ? "border-red-600 focus:border-red-600" : "border-[#141714]/15 focus:border-[#365332]"
+        );
+    const labelClasses = "mb-1 block font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-[#3E443B]";
+
+    const fieldProps = (name: FieldName) => ({
+        id: `checkout-${name}`,
+        name,
+        value: formData[name],
+        onChange: handleChange,
+        "aria-invalid": errors[name] ? true : undefined,
+        "aria-describedby": errors[name] ? `checkout-${name}-error` : undefined,
+        className: inputClasses(errors[name]),
+    });
+
+    const fieldError = (name: FieldName) =>
+        errors[name] ? (
+            <p id={`checkout-${name}-error`} className="text-red-700 text-xs mt-1">
+                {errors[name]}
+            </p>
+        ) : null;
+
+    const needsRegion = countryNeedsRegion(formData.country);
+    const regions = needsRegion ? SHIP_REGIONS[formData.country as "US" | "CA" | "AU"] : [];
+    const regionLabel = formData.country === "CA" ? "Province / Territory" : formData.country === "US" ? "State" : "State / Territory";
 
     return (
         <AnimatePresence>
             {isOpen && (
                 <>
-                    {/* Backdrop */}
                     <motion.div
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
-                        className="fixed inset-0 z-[60] bg-noir-void/90 backdrop-blur-md"
+                        className="fixed inset-0 z-[60] bg-[#141714]/65 backdrop-blur-sm"
                         onClick={handleClose}
+                        aria-hidden
                     />
 
-                    {/* Modal */}
                     <motion.div
-                        initial={{ opacity: 0, y: 20, scale: 0.95 }}
+                        ref={dialogRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="checkout-title"
+                        onKeyDown={handleDialogKeyDown}
+                        initial={{ opacity: 0, y: 20, scale: 0.96 }}
                         animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: 20, scale: 0.95 }}
-                        transition={{ type: "spring", damping: 25, stiffness: 300 }}
-                        className="fixed inset-4 md:inset-auto md:left-1/2 md:top-1/2 md:-translate-x-1/2 md:-translate-y-1/2 z-[60] w-auto md:w-full md:max-w-lg bg-noir-charcoal rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+                        exit={{ opacity: 0, y: 20, scale: 0.96 }}
+                        transition={{ type: "spring", damping: 28, stiffness: 320 }}
+                        className="fixed inset-3 md:inset-auto md:left-1/2 md:top-1/2 md:-translate-x-1/2 md:-translate-y-1/2 z-[61] w-auto md:w-full md:max-w-lg bg-[#FAF9F6] text-[#141714] border-2 border-[#141714] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
                     >
+                        <div aria-hidden className="tiger-camo-strip h-2 w-full shrink-0" />
+
                         {/* Header */}
-                        <div className="flex items-center justify-between p-5 border-b border-noir-smoke bg-noir-void/50">
+                        <div className="flex items-center justify-between px-5 py-4 border-b-2 border-[#141714]/10 bg-white">
                             <div className="flex items-center gap-3">
-                                {!orderComplete && (
+                                {!orderComplete && showPayment ? (
                                     <button
-                                        onClick={handleClose}
-                                        className="p-2 hover:bg-noir-slate rounded-lg transition-colors text-noir-cloud hover:text-foreground"
+                                        type="button"
+                                        onClick={() => {
+                                            setStep("address");
+                                            setPaymentError(null);
+                                        }}
+                                        aria-label="Edit shipping address"
+                                        className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#141714]/15 hover:bg-[#141714] hover:text-white transition-colors"
                                     >
-                                        <ArrowLeft className="w-5 h-5" />
+                                        <ArrowLeft className="w-4 h-4" />
                                     </button>
-                                )}
-                                <h2 className="text-xl font-bold uppercase tracking-wider">
-                                    {orderComplete ? "Order Confirmed" : "Checkout"}
-                                </h2>
+                                ) : null}
+                                <div>
+                                    <p className="font-mono text-[9px] font-bold uppercase tracking-[0.22em] text-[#61675E]">
+                                        Loaf Wear · Merch Checkout
+                                    </p>
+                                    <h2 id="checkout-title" className="font-display text-2xl uppercase tracking-wide leading-none mt-0.5">
+                                        {orderComplete
+                                            ? "Order Received"
+                                            : showPayment
+                                              ? "2. Shipping & Pay"
+                                              : "1. Shipping Info"}
+                                    </h2>
+                                </div>
                             </div>
                             <button
+                                type="button"
                                 onClick={handleClose}
-                                className="p-2 hover:bg-noir-slate rounded-lg transition-colors text-noir-cloud hover:text-foreground"
+                                aria-label="Close checkout"
+                                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#141714]/15 hover:bg-[#141714] hover:text-white transition-colors"
                             >
-                                <X className="w-5 h-5" />
+                                <X className="w-4 h-4" />
                             </button>
                         </div>
 
                         {orderComplete ? (
-                            /* Success State */
-                            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-                                <motion.div
-                                    initial={{ scale: 0 }}
-                                    animate={{ scale: 1 }}
-                                    transition={{ type: "spring", delay: 0.1 }}
-                                >
-                                    <CheckCircle className="w-20 h-20 text-green-500 mb-6" />
-                                </motion.div>
-                                <h3 className="text-2xl font-bold mb-2">Thank You!</h3>
-                                <p className="text-noir-cloud mb-4">
-                                    Your order has been placed successfully.
+                            <div className="flex-1 overflow-y-auto p-6 text-center space-y-4" role="status">
+                                <CheckCircle className="w-16 h-16 text-[#365332] mx-auto" aria-hidden />
+                                <h3 className="font-display text-3xl uppercase tracking-wide">
+                                    {orderComplete.state === "paid"
+                                        ? "Payment Confirmed!"
+                                        : orderComplete.state === "cashapp"
+                                          ? "Cash App Order Submitted"
+                                          : orderComplete.state === "paypal_direct"
+                                            ? "Complete Your PayPal Payment"
+                                            : "Payment Received"}
+                                </h3>
+                                <p className="text-[15px] text-[#3E443B] max-w-sm mx-auto leading-relaxed">
+                                    {orderComplete.state === "paid" &&
+                                        `Your PayPal payment of ${formatUsd(orderComplete.total)} (including ${formatUsd(orderComplete.shippingCost)} shipping) is confirmed. We'll send tracking to ${formData.email} once Printful ships.`}
+                                    {orderComplete.state === "pending" &&
+                                        `PayPal is still processing your payment of ${formatUsd(orderComplete.total)}. We'll start on your order as soon as PayPal releases it and email ${formData.email}.`}
+                                    {orderComplete.state === "unrecorded" &&
+                                        `PayPal took your payment of ${formatUsd(orderComplete.total)}, and we've been notified. We'll email ${formData.email} to confirm your order shortly. Please don't pay again.`}
+                                    {orderComplete.state === "cashapp" &&
+                                        `Your order of ${formatUsd(orderComplete.total)} (including ${formatUsd(orderComplete.shippingCost)} shipping) is logged. Shadow will verify your Cash App payment (${orderComplete.reference}) and start fulfillment.`}
+                                    {orderComplete.state === "paypal_direct" &&
+                                        `Total ${formatUsd(orderComplete.total)}, including ${formatUsd(orderComplete.shippingCost)} shipping, to pay on PayPal.`}
                                 </p>
-                                <div className="bg-noir-void/50 px-6 py-3 rounded-lg mb-6">
-                                    <span className="text-noir-cloud text-sm">Order Number</span>
-                                    <p className="text-accent-cyan font-mono font-bold text-lg">
-                                        {orderNumber}
+                                {orderComplete.state === "paypal_direct" && orderComplete.direct && (
+                                    <div className="max-w-sm mx-auto">
+                                        <PayPalDirectPending
+                                            order={orderComplete.direct.order}
+                                            openedTab={orderComplete.direct.openedTab}
+                                            afterPayment="your order goes to print and we email you tracking when it ships"
+                                            email={formData.email}
+                                            announce={false}
+                                        />
+                                    </div>
+                                )}
+                                <div className="bg-white border-2 border-[#141714]/15 px-6 py-3 rounded-xl inline-block">
+                                    <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#61675E] block">
+                                        {orderComplete.orderNumber ? "Order Number" : "PayPal Reference"}
+                                    </span>
+                                    <p className="font-mono font-bold text-lg text-[#365332]">
+                                        {orderComplete.orderNumber || orderComplete.reference}
                                     </p>
                                 </div>
-                                <p className="text-sm text-noir-ash max-w-xs">
-                                    We&apos;ll send a confirmation email with tracking info once your order ships.
-                                </p>
-                                <button
-                                    onClick={handleClose}
-                                    className="mt-8 px-8 py-3 bg-accent-cyan text-white font-bold rounded-lg hover:bg-foreground transition-colors"
-                                >
-                                    Continue Shopping
-                                </button>
+                                <div className="pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={handleClose}
+                                        className="w-full py-3.5 bg-[#141714] hover:bg-[#365332] text-white font-mono text-xs font-bold uppercase tracking-[0.18em] rounded-xl transition-colors"
+                                    >
+                                        Continue Shopping
+                                    </button>
+                                </div>
                             </div>
-                        ) : (
-                            /* Checkout Form */
-                            <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto">
-                                <div className="p-5 space-y-6">
-                                    {/* Contact Info */}
-                                    <div className="space-y-4">
-                                        <h3 className="text-sm font-bold uppercase tracking-wider text-accent-cyan flex items-center gap-2">
-                                            <User className="w-4 h-4" />
+                        ) : !showPayment ? (
+                            <form onSubmit={handleCalculateShipping} noValidate className="flex-1 overflow-y-auto flex flex-col">
+                                <div className="p-5 space-y-5 flex-1">
+                                    {(paymentError || quoteWentStale) && (
+                                        <p role="alert" className="rounded-xl bg-red-600/10 border border-red-600/25 px-3.5 py-2.5 text-sm text-red-700">
+                                            {paymentError || "Your bag or address changed. Recalculate shipping to see the new total."}
+                                        </p>
+                                    )}
+
+                                    <fieldset className="space-y-3">
+                                        <legend className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#365332] flex items-center gap-2 mb-3">
+                                            <User className="w-3.5 h-3.5" aria-hidden />
                                             Contact Information
-                                        </h3>
+                                        </legend>
                                         <div>
-                                            <input
-                                                type="text"
-                                                name="name"
-                                                placeholder="Full Name"
-                                                value={formData.name}
-                                                onChange={handleChange}
-                                                className={inputClasses(errors.name)}
-                                            />
-                                            {errors.name && (
-                                                <p className="text-red-400 text-xs mt-1">{errors.name}</p>
-                                            )}
+                                            <label htmlFor="checkout-name" className={labelClasses}>Full name</label>
+                                            <input type="text" autoComplete="name" maxLength={120} {...fieldProps("name")} />
+                                            {fieldError("name")}
                                         </div>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                             <div>
-                                                <div className="relative">
-                                                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-noir-ash" />
-                                                    <input
-                                                        type="email"
-                                                        name="email"
-                                                        placeholder="Email"
-                                                        value={formData.email}
-                                                        onChange={handleChange}
-                                                        className={`${inputClasses(errors.email)} pl-10`}
-                                                    />
-                                                </div>
-                                                {errors.email && (
-                                                    <p className="text-red-400 text-xs mt-1">{errors.email}</p>
-                                                )}
+                                                <label htmlFor="checkout-email" className={labelClasses}>Email</label>
+                                                <input type="email" autoComplete="email" maxLength={254} {...fieldProps("email")} />
+                                                {fieldError("email")}
                                             </div>
                                             <div>
-                                                <div className="relative">
-                                                    <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-noir-ash" />
-                                                    <input
-                                                        type="tel"
-                                                        name="phone"
-                                                        placeholder="Phone"
-                                                        value={formData.phone}
-                                                        onChange={handleChange}
-                                                        className={`${inputClasses(errors.phone)} pl-10`}
-                                                    />
-                                                </div>
-                                                {errors.phone && (
-                                                    <p className="text-red-400 text-xs mt-1">{errors.phone}</p>
-                                                )}
+                                                <label htmlFor="checkout-phone" className={labelClasses}>Phone</label>
+                                                <input type="tel" autoComplete="tel" maxLength={40} {...fieldProps("phone")} />
+                                                {fieldError("phone")}
                                             </div>
                                         </div>
-                                    </div>
+                                    </fieldset>
 
-                                    {/* Shipping Address */}
-                                    <div className="space-y-4">
-                                        <h3 className="text-sm font-bold uppercase tracking-wider text-accent-cyan flex items-center gap-2">
-                                            <MapPin className="w-4 h-4" />
+                                    <fieldset className="space-y-3">
+                                        <legend className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#365332] flex items-center gap-2 mb-3">
+                                            <MapPin className="w-3.5 h-3.5" aria-hidden />
                                             Shipping Address
-                                        </h3>
+                                        </legend>
                                         <div>
-                                            <input
-                                                type="text"
-                                                name="street"
-                                                placeholder="Street Address"
-                                                value={formData.street}
-                                                onChange={handleChange}
-                                                className={inputClasses(errors.street)}
-                                            />
-                                            {errors.street && (
-                                                <p className="text-red-400 text-xs mt-1">{errors.street}</p>
+                                            <label htmlFor="checkout-country" className={labelClasses}>Country</label>
+                                            <select autoComplete="country" {...fieldProps("country")}>
+                                                {SHIP_COUNTRIES.map((c) => (
+                                                    <option key={c.code} value={c.code}>
+                                                        {c.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            {fieldError("country")}
+                                        </div>
+                                        <div>
+                                            <label htmlFor="checkout-street" className={labelClasses}>Street address</label>
+                                            <input type="text" autoComplete="street-address" maxLength={200} {...fieldProps("street")} />
+                                            {fieldError("street")}
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div className={needsRegion ? "" : "col-span-2"}>
+                                                <label htmlFor="checkout-city" className={labelClasses}>City</label>
+                                                <input type="text" autoComplete="address-level2" maxLength={100} {...fieldProps("city")} />
+                                                {fieldError("city")}
+                                            </div>
+                                            {needsRegion && (
+                                                <div>
+                                                    <label htmlFor="checkout-state" className={labelClasses}>{regionLabel}</label>
+                                                    <select autoComplete="address-level1" {...fieldProps("state")}>
+                                                        <option value="">Select…</option>
+                                                        {regions.map(([code, name]) => (
+                                                            <option key={code} value={code}>
+                                                                {name}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                    {fieldError("state")}
+                                                </div>
                                             )}
                                         </div>
-                                        <div className="grid grid-cols-2 gap-4">
-                                            <div>
-                                                <input
-                                                    type="text"
-                                                    name="city"
-                                                    placeholder="City"
-                                                    value={formData.city}
-                                                    onChange={handleChange}
-                                                    className={inputClasses(errors.city)}
-                                                />
-                                                {errors.city && (
-                                                    <p className="text-red-400 text-xs mt-1">{errors.city}</p>
-                                                )}
-                                            </div>
-                                            <div>
-                                                <input
-                                                    type="text"
-                                                    name="state"
-                                                    placeholder="State"
-                                                    value={formData.state}
-                                                    onChange={handleChange}
-                                                    className={inputClasses(errors.state)}
-                                                />
-                                                {errors.state && (
-                                                    <p className="text-red-400 text-xs mt-1">{errors.state}</p>
-                                                )}
-                                            </div>
+                                        <div>
+                                            <label htmlFor="checkout-zip" className={labelClasses}>
+                                                {formData.country === "US" ? "ZIP code" : "Postal code"}
+                                            </label>
+                                            <input
+                                                type="text"
+                                                autoComplete="postal-code"
+                                                maxLength={20}
+                                                placeholder={`e.g. ${postalExample(formData.country)}`}
+                                                {...fieldProps("zip")}
+                                            />
+                                            {fieldError("zip")}
                                         </div>
-                                        <div className="grid grid-cols-2 gap-4">
-                                            <div>
-                                                <input
-                                                    type="text"
-                                                    name="zip"
-                                                    placeholder="ZIP Code"
-                                                    value={formData.zip}
-                                                    onChange={handleChange}
-                                                    className={inputClasses(errors.zip)}
-                                                />
-                                                {errors.zip && (
-                                                    <p className="text-red-400 text-xs mt-1">{errors.zip}</p>
-                                                )}
-                                            </div>
-                                            <select
-                                                name="country"
-                                                value={formData.country}
-                                                onChange={handleChange}
-                                                className={inputClasses()}
-                                            >
-                                                <option value="US">United States</option>
-                                                <option value="CA">Canada</option>
-                                                <option value="UK">United Kingdom</option>
-                                                <option value="AU">Australia</option>
-                                                <option value="DE">Germany</option>
-                                                <option value="FR">France</option>
-                                            </select>
-                                        </div>
-                                    </div>
+                                    </fieldset>
 
-                                    {/* Order Summary */}
-                                    <div className="space-y-3 pt-4 border-t border-noir-smoke">
-                                        <h3 className="text-sm font-bold uppercase tracking-wider text-noir-cloud">
-                                            Order Summary
-                                        </h3>
-                                        <div className="space-y-2 text-sm">
-                                            {cart.map((item) => (
-                                                <div key={item.id} className="flex justify-between text-noir-cloud">
-                                                    <span>
-                                                        {item.name} × {item.quantity}
-                                                    </span>
-                                                    <span>${(item.price * item.quantity).toFixed(2)}</span>
-                                                </div>
-                                            ))}
+                                    <div className="rounded-xl border-2 border-[#141714]/10 bg-white p-4 space-y-2 text-sm">
+                                        <div className="flex justify-between text-[#3E443B]">
+                                            <span>Estimated subtotal ({cart.reduce((s, i) => s + i.quantity, 0)} items)</span>
+                                            <span className="font-mono font-bold text-[#141714]">{formatUsd(cartTotal)}</span>
                                         </div>
-                                        <div className="flex justify-between text-sm text-noir-cloud pt-2 border-t border-noir-smoke/50">
-                                            <span>Subtotal</span>
-                                            <span>{new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cartTotal)}</span>
-                                        </div>
-                                        <div className="flex justify-between text-sm text-noir-cloud">
-                                            <span>Shipping</span>
-                                            <span>Calculated at fulfillment</span>
-                                        </div>
-                                        <div className="flex justify-between font-bold text-lg pt-2">
-                                            <span>Total</span>
-                                            <span className="text-accent-cyan">
-                                                {new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cartTotal)}
-                                            </span>
+                                        <div className="flex justify-between text-xs text-[#61675E]">
+                                            <span>Prices &amp; shipping</span>
+                                            <span>Confirmed with Printful on the next step</span>
                                         </div>
                                     </div>
                                 </div>
 
-                                {/* Submit Button */}
-                                <div className="sticky bottom-0 p-5 border-t border-noir-smoke bg-noir-charcoal">
+                                <div className="sticky bottom-0 p-4 border-t-2 border-[#141714]/10 bg-white">
                                     <button
                                         type="submit"
-                                        disabled={isSubmitting}
-                                        className="w-full py-4 bg-accent-cyan text-white font-bold uppercase tracking-wider rounded-xl hover:bg-foreground transition-all active:scale-[0.98] disabled:opacity-70 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                                        disabled={isQuoting}
+                                        className="w-full min-h-[48px] py-3.5 bg-[#141714] hover:bg-[#365332] text-white font-mono text-xs font-bold uppercase tracking-[0.18em] rounded-xl transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
                                     >
-                                        {isSubmitting ? (
+                                        {isQuoting ? (
                                             <>
-                                                <Loader2 className="w-5 h-5 animate-spin" />
-                                                Processing...
+                                                <Loader2 className="w-4 h-4 animate-spin" aria-hidden />
+                                                Calculating Printful Shipping…
                                             </>
                                         ) : (
-                                            "Place Order"
+                                            "Calculate Shipping & Pay →"
                                         )}
                                     </button>
-                                    <p className="text-xs text-center text-noir-ash mt-3">
-                                        Payment details will be sent via email
-                                    </p>
                                 </div>
                             </form>
+                        ) : (
+                            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                                {/* Shipping options from Printful */}
+                                <fieldset className="space-y-2">
+                                    <legend className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#365332] flex items-center gap-2 mb-2">
+                                        <Truck className="w-3.5 h-3.5" aria-hidden />
+                                        Shipping Method
+                                    </legend>
+                                    <div className="space-y-2">
+                                        {quote?.rates.map((rate) => {
+                                            const selected = activeRate?.id === rate.id;
+                                            const deliveryWindow = formatDeliveryWindow(rate.minDeliveryDate, rate.maxDeliveryDate);
+                                            return (
+                                                <label
+                                                    key={rate.id}
+                                                    className={cn(
+                                                        "w-full flex cursor-pointer items-center justify-between gap-3 rounded-xl border-2 px-3.5 py-3 text-left transition-all has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[#365332]",
+                                                        selected
+                                                            ? "border-[#141714] bg-white shadow-sm"
+                                                            : "border-[#141714]/15 bg-white/70 hover:border-[#365332]"
+                                                    )}
+                                                >
+                                                    <input
+                                                        type="radio"
+                                                        name="shipping-rate"
+                                                        value={rate.id}
+                                                        checked={selected}
+                                                        onChange={() => setSelectedRateId(rate.id)}
+                                                        className="sr-only"
+                                                    />
+                                                    <span className="min-w-0">
+                                                        <span className="block text-sm font-bold text-[#141714]">{rate.displayName}</span>
+                                                        {deliveryWindow && (
+                                                            <span className="block text-xs text-[#61675E] mt-0.5">
+                                                                Estimated delivery {deliveryWindow}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                    <span className="font-mono text-sm font-bold text-[#365332] shrink-0">
+                                                        {formatUsd(rate.rate, currency)}
+                                                    </span>
+                                                </label>
+                                            );
+                                        })}
+                                    </div>
+                                </fieldset>
+
+                                {/* Verified Order Summary */}
+                                <div className="rounded-xl border-2 border-[#141714]/10 bg-white p-4 space-y-2 text-sm">
+                                    {quote?.items.map((item) => (
+                                        <div key={item.syncVariantId} className="flex justify-between gap-2 text-[#3E443B]">
+                                            <span className="flex min-w-0 gap-1.5">
+                                                <span className="shrink-0 font-mono">{item.quantity} ×</span>
+                                                <span className="truncate">{item.variantName}</span>
+                                            </span>
+                                            <span className="font-mono shrink-0">{formatUsd(item.lineTotal, item.currency)}</span>
+                                        </div>
+                                    ))}
+                                    {pricesUpdated && (
+                                        <p className="text-xs text-[#61675E]">Prices are Printful&apos;s current prices and may differ from when you added items.</p>
+                                    )}
+                                    <div className="flex justify-between text-[#3E443B] pt-2 border-t border-[#141714]/10">
+                                        <span>Subtotal</span>
+                                        <span className="font-mono">{formatUsd(displaySubtotal, currency)}</span>
+                                    </div>
+                                    <div className="flex justify-between text-[#3E443B]">
+                                        <span>Shipping ({activeRate?.displayName || "choose a method"})</span>
+                                        <span className="font-mono">{formatUsd(displayShipping, currency)}</span>
+                                    </div>
+                                    <div className="flex justify-between font-bold text-base pt-2 border-t border-[#141714]/10 text-[#141714]">
+                                        <span>Total Due</span>
+                                        <span className="font-mono text-[#365332]">{formatUsd(displayTotal, currency)}</span>
+                                    </div>
+                                    {quote?.address && (
+                                        <p className="pt-2 border-t border-[#141714]/10 text-xs text-[#61675E]">
+                                            Ships to {quote.address.street}, {quote.address.city}
+                                            {quote.address.state ? `, ${quote.address.state}` : ""} {quote.address.zip}, {quote.address.country}
+                                        </p>
+                                    )}
+                                </div>
+
+                                {/* Payment Method Picker */}
+                                <div>
+                                    <p className="mb-1.5 block font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#61675E]">
+                                        Pay With
+                                    </p>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {(
+                                            [
+                                                { id: "paypal", text: paypalMode === "automatic" ? "PayPal / Card" : "PayPal", Icon: CreditCard },
+                                                { id: "cashapp", text: "Cash App", Icon: DollarSign },
+                                            ] as const
+                                        ).map(({ id, text, Icon }) => (
+                                            <button
+                                                key={id}
+                                                type="button"
+                                                onClick={() => {
+                                                    setPaymentMethod(id);
+                                                    setPaymentError(null);
+                                                }}
+                                                aria-pressed={paymentMethod === id}
+                                                className={cn(
+                                                    "flex min-h-[44px] items-center justify-center gap-2 rounded-xl border-2 py-2.5 text-sm font-bold transition-colors",
+                                                    paymentMethod === id
+                                                        ? "border-[#141714] bg-[#141714] text-white"
+                                                        : "border-[#141714]/15 bg-white hover:border-[#365332]"
+                                                )}
+                                            >
+                                                <Icon className="h-4 w-4" aria-hidden />
+                                                {text}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                {paymentError && (
+                                    <p role="alert" className="rounded-xl bg-red-600/10 border border-red-600/25 px-3.5 py-2.5 text-sm text-red-700">
+                                        {paymentError}
+                                    </p>
+                                )}
+
+                                {paymentMethod === "paypal" ? (
+                                    <div className="min-h-[120px]">
+                                        {!activeRate ? (
+                                            <p className="text-sm text-[#61675E]">Choose a shipping method above.</p>
+                                        ) : paypalMode === null ? (
+                                            <p role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-[#61675E]">
+                                                <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Getting PayPal ready…
+                                            </p>
+                                        ) : paypalMode === "direct" ? (
+                                            <PayPalDirectButton
+                                                amount={displayTotal}
+                                                payTo={payTo}
+                                                disabled={isSubmitting}
+                                                body={() => ({
+                                                    product: "merch",
+                                                    quoteToken: activeRate.quoteToken,
+                                                    items: cartPayload,
+                                                    customer: customerPayload(),
+                                                })}
+                                                onRecorded={handleDirectRecorded}
+                                                onError={handleDirectError}
+                                            />
+                                        ) : (
+                                            <>
+                                                <p className="mb-2 text-center text-sm text-[#3E443B]">
+                                                    PayPal will charge exactly <strong>{formatUsd(displayTotal, currency)}</strong>
+                                                </p>
+                                                <PayPalScriptProvider
+                                                    options={{
+                                                        // Only rendered in automatic mode, which requires a client ID
+                                                        clientId: paypalClientId ?? "",
+                                                        currency,
+                                                        intent: "capture",
+                                                    }}
+                                                >
+                                                    <PayPalButtons
+                                                        style={{ layout: "vertical", color: "black", shape: "rect", label: "pay" }}
+                                                        disabled={isSubmitting}
+                                                        forceReRender={[activeRate.quoteToken, formData.name, formData.email, formData.phone]}
+                                                        createOrder={async () => {
+                                                            setPaymentError(null);
+                                                            const res = await fetch("/api/shop/paypal/create-order", {
+                                                                method: "POST",
+                                                                headers: { "Content-Type": "application/json" },
+                                                                body: JSON.stringify({
+                                                                    quoteToken: activeRate.quoteToken,
+                                                                    customer: customerPayload(),
+                                                                }),
+                                                            });
+                                                            const order = await res.json();
+                                                            if (!res.ok || !order.id || !order.paymentToken) {
+                                                                const errMsg = order.error || "Couldn't start PayPal checkout. Try Cash App below.";
+                                                                if (order.code && RESET_CODES.has(order.code)) resetQuote(errMsg);
+                                                                else setPaymentError(errMsg);
+                                                                throw new Error(errMsg);
+                                                            }
+                                                            paymentTokensRef.current.set(order.id, order.paymentToken);
+                                                            return order.id;
+                                                        }}
+                                                        onApprove={async (data, actions) => {
+                                                            setIsSubmitting(true);
+                                                            setPaymentError(null);
+                                                            try {
+                                                                const res = await fetch("/api/shop/paypal/capture-order", {
+                                                                    method: "POST",
+                                                                    headers: { "Content-Type": "application/json" },
+                                                                    body: JSON.stringify({
+                                                                        orderID: data.orderID,
+                                                                        paymentToken: paymentTokensRef.current.get(data.orderID),
+                                                                    }),
+                                                                });
+                                                                const result = await res.json();
+                                                                if (result.code === "INSTRUMENT_DECLINED") {
+                                                                    toast.error(result.error);
+                                                                    return actions.restart();
+                                                                }
+                                                                if (!res.ok || !result.success) {
+                                                                    throw new Error(result.error || "PayPal payment didn't complete.");
+                                                                }
+                                                                setOrderComplete({
+                                                                    orderNumber: result.orderNumber ?? null,
+                                                                    total: result.total,
+                                                                    shippingCost: result.shippingCost,
+                                                                    method: "PayPal",
+                                                                    state:
+                                                                        result.recorded === false
+                                                                            ? "unrecorded"
+                                                                            : result.status === "COMPLETED"
+                                                                              ? "paid"
+                                                                              : "pending",
+                                                                    reference: result.paypalReference,
+                                                                });
+                                                                clearCart();
+                                                                toast.success(
+                                                                    result.status === "COMPLETED" ? "Payment confirmed! Order placed." : "Payment received."
+                                                                );
+                                                            } catch (err) {
+                                                                const msg = err instanceof Error ? err.message : "Payment failed.";
+                                                                setPaymentError(msg);
+                                                                toast.error(msg);
+                                                            } finally {
+                                                                setIsSubmitting(false);
+                                                            }
+                                                        }}
+                                                        onError={() =>
+                                                            setPaymentError(
+                                                                (prev) => prev || "PayPal couldn't start right now. Try again, pay on PayPal.com below, or use Cash App."
+                                                            )
+                                                        }
+                                                    />
+                                                </PayPalScriptProvider>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setSmartButtonsFailed(true);
+                                                        setPaymentError(null);
+                                                    }}
+                                                    className="mt-2 w-full text-center text-xs font-bold text-[#365332] underline underline-offset-2 hover:text-[#141714]"
+                                                >
+                                                    Trouble with the PayPal button? Pay on PayPal.com instead
+                                                </button>
+                                                {isSubmitting && (
+                                                    <p role="status" className="mt-2 flex items-center justify-center gap-2 text-sm text-[#61675E]">
+                                                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Confirming PayPal payment…
+                                                    </p>
+                                                )}
+                                            </>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <form onSubmit={handleCashAppSubmit} className="space-y-3">
+                                        <div className="rounded-xl border-2 border-[#141714]/15 bg-white p-3.5 text-sm leading-relaxed space-y-1">
+                                            <p>
+                                                1. Send <strong>{formatUsd(displayTotal, currency)}</strong> to{" "}
+                                                <strong className="text-[#00A84F]">{CASHTAG}</strong> in Cash App.
+                                            </p>
+                                            <p>2. Put your name or &ldquo;Loaf Wear Merch&rdquo; in the Cash App note.</p>
+                                            <p>3. Enter your $Cashtag or Cash App payment ID below so Shadow can verify it.</p>
+                                        </div>
+                                        <label htmlFor="checkout-cashapp-ref" className={labelClasses}>
+                                            Your $Cashtag or Cash App payment ID
+                                        </label>
+                                        <input
+                                            id="checkout-cashapp-ref"
+                                            type="text"
+                                            required
+                                            maxLength={80}
+                                            value={cashappReference}
+                                            onChange={(e) => setCashappReference(e.target.value)}
+                                            placeholder="$YourCashtag or payment ID"
+                                            className={inputClasses()}
+                                        />
+                                        <button
+                                            type="submit"
+                                            disabled={isSubmitting || !activeRate || cashappReference.trim().length < 2}
+                                            className="w-full min-h-[48px] py-3.5 bg-[#00A84F] hover:bg-[#008f42] text-white font-mono text-xs font-bold uppercase tracking-[0.18em] rounded-xl transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                                        >
+                                            {isSubmitting ? (
+                                                <>
+                                                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden />
+                                                    Submitting Order…
+                                                </>
+                                            ) : (
+                                                `I've Sent ${formatUsd(displayTotal, currency)}: Place Order`
+                                            )}
+                                        </button>
+                                    </form>
+                                )}
+                            </div>
                         )}
                     </motion.div>
                 </>

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 const DESCRIPTION =
-    "Stream every album from Shadow The Great and Loaf Muzik: Lost City, The Commission, More Life and Live From The Dungeon.";
+    "Stream every album from Shadow The Great and Loaf Muzik: Lost City, The Commission, More Life and Live From The Dungeon, plus Rah Tha Ruler's Loudest Loaf.";
 
 export const metadata: Metadata = {
     title: "Music — Shadow The Great & Loaf Muzik Albums",

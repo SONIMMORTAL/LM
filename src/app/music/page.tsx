@@ -20,7 +20,7 @@ export const revalidate = 300;
 
 const TITLE = "Music — Shadow The Great & Loaf Muzik Albums";
 const DESCRIPTION =
-    "Stream every album from Shadow The Great and Loaf Muzik: Lost City, The Commission, More Life and Live From The Dungeon, with Oso Dope, Rah Tha Ruler, King illa and Grandpadre. Buy the downloads on Loaf Records.";
+    "Stream every album from Shadow The Great and Loaf Muzik: Lost City, The Commission, More Life and Live From The Dungeon, with Oso Dope, Rah Tha Ruler, King illa and Grandpadre, plus Rah Tha Ruler's Loudest Loaf. Buy the downloads on Loaf Records.";
 
 export const metadata: Metadata = {
     alternates: { canonical: "/music" },

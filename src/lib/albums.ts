@@ -36,6 +36,14 @@ export const ALBUMS: Record<string, AlbumConfig> = {
         bucket: 'music2',
         path: '', // Files are at the root of music2 bucket
     },
+    // Rah Tha Ruler's album: its titles and artists are in lib/loudest-loaf-tracklist
+    'loudest-loaf': {
+        id: 'loudest-loaf',
+        name: 'Loudest Loaf',
+        price: 9.99,
+        bucket: 'LOUDESTLOAF',
+        path: '',
+    },
 };
 
 export function getAlbumBySlug(slug: string): AlbumConfig | undefined {

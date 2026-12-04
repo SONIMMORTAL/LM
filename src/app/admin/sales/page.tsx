@@ -5,6 +5,9 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 // Force dynamic rendering for real-time data
 export const dynamic = 'force-dynamic';
 
+/** Order statuses that mean the money arrived. */
+const PAID_STATUSES = new Set(["paid", "shipped", "completed"]);
+
 async function getSalesData() {
     try {
         // Fetch orders
@@ -22,16 +25,27 @@ async function getSalesData() {
 
         if (itemsError) throw itemsError;
 
+        // Only money that actually came in counts. Direct-pay PayPal and Cash App orders are
+        // saved as "pending" before anyone pays (and some never do), and cancelled orders
+        // never paid, so they stay out of revenue, order counts and product stats.
+        const paidOrders = orders.filter((order) => PAID_STATUSES.has(order.status));
+        const paidOrderIds = new Set(paidOrders.map((order) => order.id));
+        // The "Shipping (…)" line on merch orders is order metadata, not a product sold.
+        const soldItems = orderItems.filter(
+            (item) => paidOrderIds.has(item.order_id) && !String(item.product_name ?? "").startsWith("Shipping (")
+        );
+
         // Calculate Stats
-        const totalRevenue = orders.reduce((sum, order) => sum + Number(order.total), 0);
-        const orderCount = orders.length;
+        const totalRevenue = paidOrders.reduce((sum, order) => sum + Number(order.total), 0);
+        const orderCount = paidOrders.length;
         const avgOrderValue = orderCount > 0 ? totalRevenue / orderCount : 0;
-        const productsSold = orderItems.reduce((sum, item) => sum + item.quantity, 0);
+        const productsSold = soldItems.reduce((sum, item) => sum + item.quantity, 0);
+        const awaitingCount = orders.filter((order) => order.status === "pending").length;
 
         // Calculate Top Products
         const productStats: Record<string, { sales: number; revenue: number }> = {};
 
-        orderItems.forEach((item) => {
+        soldItems.forEach((item) => {
             if (!productStats[item.product_name]) {
                 productStats[item.product_name] = { sales: 0, revenue: 0 };
             }
@@ -70,7 +84,7 @@ async function getSalesData() {
         return {
             stats: [
                 { title: "Total Revenue", value: `$${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, change: "---", changeType: "neutral" as const, icon: DollarSign },
-                { title: "Orders", value: orderCount.toString(), change: "---", changeType: "neutral" as const, icon: ShoppingBag },
+                { title: "Paid Orders", value: orderCount.toString(), change: awaitingCount > 0 ? `${awaitingCount} awaiting payment` : "---", changeType: "neutral" as const, icon: ShoppingBag },
                 { title: "Avg Order Value", value: `$${avgOrderValue.toFixed(2)}`, change: "---", changeType: "neutral" as const, icon: CreditCard },
                 { title: "Products Sold", value: productsSold.toString(), change: "---", changeType: "neutral" as const, icon: Package },
             ],

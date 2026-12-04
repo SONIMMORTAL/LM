@@ -18,6 +18,15 @@ import { cn } from "@/lib/utils";
 import Image from "next/image";
 import { claimAudio, onAudioClaim, setMasterVolume } from "@/lib/audio-bus";
 import { onWelcomeRequest, takeWelcomeRequest } from "@/lib/welcome-track";
+import {
+    GLOBAL_PLAYER_STATE_EVENT,
+    PAUSE_GLOBAL_PLAYER_EVENT,
+    PLAY_MUSIC_EVENT,
+    REQUEST_GLOBAL_PLAYER_STATE_EVENT,
+    resolveTrackIndex,
+    type GlobalPlayerStateDetail,
+    type PlayMusicDetail,
+} from "@/lib/player-events";
 
 interface Track {
     id: string;
@@ -32,6 +41,7 @@ interface Track {
 const getAlbumCover = (albumName: string | null | undefined): string => {
     switch (albumName) {
         case "God Is Good": return "/god-is-good-cover.jpg";
+        case "Loudest Loaf": return "/loudest-loaf-cover.jpg";
         case "Lost City": return "/LC1.jpg";
         case "More Life": return "/more-life-cover-hd.jpg";
         case "Live From The Dungeon": return "/LFTD.jpg";
@@ -80,6 +90,12 @@ export function MusicPlayer() {
     const saveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
     /** Consecutive tracks that failed to load, so we stop rather than loop. */
     const failureCountRef = useRef(0);
+    /** The list as the event listeners see it, so they can resolve track ids without re-subscribing */
+    const tracksRef = useRef<Track[]>([]);
+    /** A playMusic that arrived before the list did, applied once it lands */
+    const pendingPlayRef = useRef<PlayMusicDetail | null>(null);
+    /** The last state sent, so a late listener can ask for it again */
+    const stateRef = useRef<GlobalPlayerStateDetail | null>(null);
 
     const currentTrack = tracks[currentTrackIndex];
 
@@ -156,24 +172,50 @@ export function MusicPlayer() {
     // ── Sync state → music page via CustomEvent ─────────────────────
     useEffect(() => {
         if (typeof window !== "undefined") {
-            window.dispatchEvent(new CustomEvent('globalPlayerState', {
-                detail: { isPlaying, currentTrackIndex }
-            }));
+            const detail: GlobalPlayerStateDetail = {
+                isPlaying,
+                currentTrackIndex,
+                trackId: currentTrack?.id ?? null,
+                title: currentTrack?.title ?? null,
+                artist: currentTrack?.artist ?? null,
+                album: currentTrack?.album ?? null,
+            };
+            stateRef.current = detail;
+            window.dispatchEvent(new CustomEvent(GLOBAL_PLAYER_STATE_EVENT, { detail }));
         }
-    }, [isPlaying, currentTrackIndex]);
+    }, [isPlaying, currentTrackIndex, currentTrack]);
+
+    // ── Re-send the state to anything that mounted after the last change ──
+    useEffect(() => {
+        const handler = () => {
+            if (stateRef.current) {
+                window.dispatchEvent(new CustomEvent(GLOBAL_PLAYER_STATE_EVENT, { detail: stateRef.current }));
+            }
+        };
+        window.addEventListener(REQUEST_GLOBAL_PLAYER_STATE_EVENT, handler);
+        return () => window.removeEventListener(REQUEST_GLOBAL_PLAYER_STATE_EVENT, handler);
+    }, []);
 
     // ── Listen for track-select from music page ─────────────────────
     useEffect(() => {
         const handler = (e: Event) => {
-            const { trackIndex } = (e as CustomEvent).detail;
-            if (typeof trackIndex === 'number') {
+            const detail = (e as CustomEvent<PlayMusicDetail | undefined>).detail;
+            if (tracksRef.current.length === 0) {
+                // The list isn't here yet: play it as soon as it is
+                if (detail && (typeof detail.trackId === "string" || typeof detail.trackIndex === "number")) {
+                    pendingPlayRef.current = detail;
+                }
+                return;
+            }
+            const index = resolveTrackIndex(tracksRef.current, detail);
+            if (index !== null) {
                 // Just start it in the pill; the player only opens when someone taps it
-                setCurrentTrackIndex(trackIndex);
+                setCurrentTrackIndex(index);
                 setIsPlaying(true);
             }
         };
-        window.addEventListener('playMusic', handler);
-        return () => window.removeEventListener('playMusic', handler);
+        window.addEventListener(PLAY_MUSIC_EVENT, handler);
+        return () => window.removeEventListener(PLAY_MUSIC_EVENT, handler);
     }, []);
 
     // ── Pause audio when a YouTube iframe starts playing ────────────
@@ -206,8 +248,8 @@ export function MusicPlayer() {
                 setIsPlaying(false);
             }
         };
-        window.addEventListener('pauseGlobalPlayer', handler);
-        return () => window.removeEventListener('pauseGlobalPlayer', handler);
+        window.addEventListener(PAUSE_GLOBAL_PLAYER_EVENT, handler);
+        return () => window.removeEventListener(PAUSE_GLOBAL_PLAYER_EVENT, handler);
     }, []);
 
     const toggleMuteFn = useCallback(() => {
@@ -223,6 +265,8 @@ export function MusicPlayer() {
     // ── Keyboard shortcuts ──────────────────────────────────────────
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
+            // Something closer to the keys (the 3D room's crate) already used this one
+            if (e.defaultPrevented) return;
             // Skip if user is typing in an input
             const tag = (e.target as HTMLElement)?.tagName;
             if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -262,9 +306,16 @@ export function MusicPlayer() {
 
                 if (data.tracks?.length > 0) {
                     setTracks(data.tracks);
+                    tracksRef.current = data.tracks;
 
+                    const pending = resolveTrackIndex(data.tracks, pendingPlayRef.current);
+                    pendingPlayRef.current = null;
                     const saved = loadPlayerState();
-                    if (saved && saved.trackIndex < data.tracks.length) {
+                    if (pending !== null) {
+                        setCurrentTrackIndex(pending);
+                        setIsPlaying(true);
+                        if (saved) setVolume(saved.volume ?? 0.8);
+                    } else if (saved && saved.trackIndex < data.tracks.length) {
                         setCurrentTrackIndex(saved.trackIndex);
                         setVolume(saved.volume ?? 0.8);
                     } else {

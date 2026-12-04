@@ -17,7 +17,7 @@ import {
     type CrewMember,
 } from "./crew.ts";
 import { albumSameAs, type AlbumRelease } from "./discography.ts";
-import type { TrackCredits } from "./credits.ts";
+import { everyoneCredited, type TrackCredits } from "./credits.ts";
 
 type Node = Record<string, unknown>;
 
@@ -140,7 +140,7 @@ export function albumNode(album: AlbumRelease, songs: TrackCredits[]): Node {
                 item: {
                     "@type": "MusicRecording",
                     name: song.title,
-                    byArtist: [song.main, ...song.featured].map(artistRef),
+                    byArtist: everyoneCredited(song).map(artistRef),
                     inAlbum: ref(albumId(album)),
                     url,
                 },

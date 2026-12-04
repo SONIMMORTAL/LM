@@ -5,6 +5,7 @@ import { Camera, Film, Play, Check, Send, Sparkles, Clock, Layers, Clapperboard 
 import Image from "next/image";
 import { toast } from "react-hot-toast";
 import { FilmStrip } from "@/components/films/FilmStrip";
+import { LOAF_FILMS_REEL } from "@/lib/video-catalog";
 
 const packages = [
     {
@@ -89,29 +90,8 @@ const timelineSteps = [
     }
 ];
 
-// The frames on the reel, in order
-const REEL = [
-    {
-        youtubeId: "OOx9QAeRo8E",
-        title: "Shadow The Great — Lost City",
-        credit: "Directed by Sage Wolf",
-    },
-    {
-        youtubeId: "41Zx0etfnkM",
-        title: "Abel — Rah Tha Ruler & Shadow The Great",
-        credit: "Directed by Loaf Films",
-    },
-    {
-        youtubeId: "jHGAyWqaZ88",
-        title: "Shadow The Great — Soul",
-        credit: "Prod. by Seyer",
-    },
-    {
-        youtubeId: "ONVI4qys5A4",
-        title: "Shadow The Great — Jeeps",
-        credit: "Prod. by Ruggz",
-    },
-];
+// The frames on the reel, in order (lib/video-catalog, shared with the room's DVD tower)
+const REEL = LOAF_FILMS_REEL;
 
 // Booking form fields styled cleanly on chalk white. 16px text prevents iOS zoom on focus.
 const FIELD_LABEL = "font-mono text-[9px] font-bold uppercase tracking-[0.2em] text-[#3E443B]";

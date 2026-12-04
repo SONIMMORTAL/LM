@@ -17,6 +17,7 @@ const ALBUM_COVERS: Record<string, string> = {
     "the-commission": "/THE COMMISSION.png",
     "lost-city": "/LC1.jpg",
     "live-from-the-dungeon": "/LFTD.jpg",
+    "loudest-loaf": "/loudest-loaf-cover.jpg",
 };
 
 export default async function DownloadPage({

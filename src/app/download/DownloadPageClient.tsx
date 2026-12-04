@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import Image from "next/image";
 import { MoveLeft, Download, Music2, CheckCircle2, AlertCircle, Clock } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 interface Track {
     name: string;
@@ -18,13 +18,6 @@ interface AlbumData {
     tracks: Track[];
     expiresAt: string;
 }
-
-// Map album slugs to cover images
-const ALBUM_COVERS: Record<string, string> = {
-    "more-life": "/more-life-cover-hd.jpg",
-    "the-commission": "/THE COMMISSION.png",
-    "lost-city": "/LC1.jpg",
-};
 
 export default function DownloadPageClient({ albumData, error }: { albumData?: AlbumData; error?: string }) {
     const [downloadedTracks, setDownloadedTracks] = useState<Set<string>>(new Set());
@@ -111,7 +104,8 @@ export default function DownloadPageClient({ albumData, error }: { albumData?: A
                 />
             </div>
 
-            <div className="relative z-10 max-w-3xl mx-auto px-6 py-12">
+            {/* pt-24 clears the fixed site header */}
+            <div className="relative z-10 max-w-3xl mx-auto px-6 pt-24 pb-12">
                 {/* Header with Album Art */}
                 <motion.header
                     initial={{ opacity: 0, y: -20 }}

@@ -135,8 +135,10 @@ export function newSaleEmail(sale: Sale): { subject: string; html: string; text:
     const replyBody = `Hey ${buyerName},\n\nThank you for picking up ${release.name}! Here are your files:\n\n[paste the download link here]\n\nLoaf Records`;
     const reply = `mailto:${encodeURIComponent(buyerEmail)}?subject=${encodeURIComponent(replySubject)}&body=${encodeURIComponent(replyBody)}`;
     const check = confirmed
-        ? `PayPal confirmed the payment.`
-        : `Check that ${price} arrived in Cash App (${reference}) before sending — Cash App payments aren't confirmed automatically.`;
+        ? `The ${method} payment is confirmed.`
+        : method === "Cash App"
+          ? `Check that ${price} arrived in Cash App (${reference}) before sending — Cash App payments aren't confirmed automatically.`
+          : `Check this payment in ${method} (${reference}) before sending: it didn't match what was expected.`;
 
     const text = [
         "NEW SALE!",

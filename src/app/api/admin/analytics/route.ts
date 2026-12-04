@@ -1,18 +1,16 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { isAdminAuthenticated } from '@/lib/supabase/admin-auth';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET(request: NextRequest) {
+export async function GET() {
     try {
-        // Check admin auth via cookie from the request 
-        const sessionCookie = request.cookies.get('admin_session');
-        if (sessionCookie?.value !== 'authenticated') {
+        // Same signed, expiring session check as every other admin API route.
+        if (!(await isAdminAuthenticated())) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
-
-
 
         const now = new Date();
         const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());

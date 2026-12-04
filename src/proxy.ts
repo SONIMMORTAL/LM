@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { ADMIN_SESSION_COOKIE, verifyAdminSessionToken } from '@/lib/admin-session';
 
 /**
  * Next 16 renamed `middleware.ts` to `proxy.ts`. This file MUST live inside
@@ -15,9 +16,10 @@ export function proxy(request: NextRequest) {
     // Gate /admin behind the admin session cookie, but never the login page
     // itself or there would be no way in.
     if (pathname.startsWith('/admin') && !pathname.startsWith('/admin/login')) {
-        const session = request.cookies.get('admin_session');
+        // Signed, expiring token (lib/admin-session.ts); a hand-made cookie fails here.
+        const session = request.cookies.get(ADMIN_SESSION_COOKIE);
 
-        if (session?.value !== 'authenticated') {
+        if (!verifyAdminSessionToken(session?.value)) {
             const loginUrl = new URL('/admin/login', request.url);
             loginUrl.searchParams.set('from', pathname);
             return NextResponse.redirect(loginUrl);

@@ -25,6 +25,8 @@ export interface CrewMember {
     hasPage: boolean;
     /** Official profiles elsewhere that are theirs alone */
     sameAs: string[];
+    /** Screen credits, as the story gives them (the room's magazine lists these) */
+    screen?: string[];
 }
 
 export const SHADOW_THE_GREAT: CrewMember = {
@@ -58,6 +60,7 @@ export const OSO_DOPE: CrewMember = {
     homeLocation: "Brooklyn, New York",
     hasPage: true,
     sameAs: ["https://open.spotify.com/artist/6qyGqFPq241MRREsTt3399"],
+    screen: ["Raising Kanan (Starz)", "The Equalizer (CBS)", "Wu-Tang: An American Saga", "NBA Top Shot ads"],
 };
 
 /** The members of Loaf Muzik, founders first */
