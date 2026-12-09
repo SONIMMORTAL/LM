@@ -55,7 +55,7 @@ export function GarmentRailBar() {
     if (!ready || (!atRack && !atWall) || closeup) return null;
 
     const frame = portrait
-        ? "absolute inset-x-3 bottom-24 z-30 rounded-[18px] border-2 border-[#141714] bg-[#FAF9F6]/95 p-3 text-[#141714] shadow-[0_18px_44px_rgba(0,0,0,0.5)] backdrop-blur"
+        ? "absolute inset-x-3 bottom-[calc(var(--room-dock-h,5.5rem)+0.5rem)] z-30 rounded-[18px] border-2 border-[#141714] bg-[#FAF9F6]/95 p-3 text-[#141714] shadow-[0_18px_44px_rgba(0,0,0,0.5)] backdrop-blur"
         : "absolute bottom-28 left-4 z-30 w-[min(380px,calc(100%-2rem))] rounded-[20px] border-2 border-[#141714] bg-[#FAF9F6] p-4 text-[#141714] shadow-[0_28px_70px_rgba(0,0,0,0.6)] sm:left-6 xl:bottom-6";
 
     if (atWall) return <WallBar frame={frame} portrait={portrait} />;

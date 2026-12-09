@@ -50,10 +50,10 @@ export class SpreadTextures {
         if (this.disposed) return;
         const next = new Set(spreads);
         this.wanted = next;
-        for (const [spread] of this.ready) {
+        for (const [spread, texture] of this.ready) {
             if (next.has(spread)) continue;
             this.ready.delete(spread);
-            textureCache.release(this.key(spread));
+            this.free(spread, texture);
         }
         for (const spread of next) {
             if (this.ready.has(spread) || this.pending.has(spread)) continue;
@@ -75,9 +75,19 @@ export class SpreadTextures {
         }
     }
 
+    /**
+     * Out of the cache and off the GPU. The cache may already have evicted it while it was still
+     * on show (three then re-uploaded it, and the cache no longer knows about that copy), so it's
+     * disposed here too: disposing twice is harmless, never disposing leaks the upload.
+     */
+    private free(spread: number, texture: Texture): void {
+        textureCache.release(this.key(spread));
+        texture.dispose();
+    }
+
     dispose(): void {
         this.disposed = true;
-        for (const spread of this.ready.keys()) textureCache.release(this.key(spread));
+        for (const [spread, texture] of this.ready) this.free(spread, texture);
         this.ready.clear();
         this.wanted.clear();
     }

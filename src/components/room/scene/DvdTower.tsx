@@ -17,11 +17,13 @@ import {
 } from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { DVD_TOWER, localToWorld, type Vec3 } from "@/lib/room/stations";
+import { roomTextureSizes } from "@/lib/room/texture-sizes";
 import { TIER_BUDGETS, type QualityTier } from "@/lib/room/tier";
 import { towerFace, towerRotation, towerTurnFor, videosInFilter } from "@/lib/room/videos";
 import { CASE_COVER, CASE_SIZE, CASE_SPINE, CASE_STATE, createAmarayMaterial, type CaseMaps } from "../materials/amarayCase";
-import { useRoomStore } from "../store";
-import { decalRect, drawCrtDecals } from "../textures/crt-canvas";
+import { peekBakedRoom } from "../bake/baked-room";
+import { selectBakedPart, useRoomStore } from "../store";
+import { crtDecalSheet, decalRect, holdCrtDecals, repaintCrtDecalsWithFonts } from "../textures/crt-canvas";
 import { buildSpineAtlas, createSleeveAtlas, type SleeveAtlas } from "../textures/dvd-atlas";
 import { whenInsertFontsReady } from "../textures/insert-canvas";
 import { addTowerBody, CAP_TOP, presentedPose, pullPose, towerBadgeGeometry, towerLayout, type TowerLayout } from "./DvdParts";
@@ -132,6 +134,8 @@ export function DvdTower() {
     const inspecting = useRoomStore((state) => state.inspectSlug !== null);
     const videos = useRoomStore((state) => state.videos);
     const tier = useRoomStore((state) => state.tier);
+    const isPhone = useRoomStore((state) => state.isPhone);
+    const sizes = roomTextureSizes(tier, isPhone);
     const videoId = useRoomStore((state) => state.tv.videoId);
     const gl = useThree((state) => state.gl);
     const invalidate = useThree((state) => state.invalidate);
@@ -143,20 +147,40 @@ export function DvdTower() {
     const cases = useRef<InstancedMesh>(null);
 
     // ── The frame: one baked draw call that turns with the tower ────────────
+    // With the baked room it is the glb's dvd.tower-body, moved into the tower's group (below)
+    const bakedBody = useRoomStore(selectBakedPart("dvd.tower-body"));
+    const bakeVersion = useRoomStore((state) => state.bake.version);
     const body = useMemo(() => {
+        if (bakedBody) return null;
         const parts = new PartBuilder();
         addTowerBody(parts);
         return parts.build(bodyShade(tier));
-    }, [tier]);
+    }, [tier, bakedBody]);
     const bodyMaterial = useMemo(() => createBodyMaterial(tier), [tier]);
-    useEffect(() => () => body.dispose(), [body]);
+    useEffect(() => () => body?.dispose(), [body]);
+    // The glb's body was exported at rest (turn 0): in the group's frame it turns with the cases
+    useEffect(() => {
+        const target = group.current;
+        const room = bakedBody ? peekBakedRoom() : null;
+        const node = room?.nodes.get("room.merged.dvd-tower-body");
+        if (!room || !node || !target) return;
+        const original = node.matrix.clone();
+        const rest = new Matrix4().makeRotationY(DVD_TOWER.yaw).setPosition(DVD_TOWER.base[0], 0, DVD_TOWER.base[2]);
+        node.matrix.copy(rest.invert().multiply(original));
+        target.add(node);
+        invalidate();
+        return () => {
+            node.matrix.copy(original);
+            room.root.add(node);
+        };
+    }, [bakedBody, bakeVersion, invalidate]);
     useEffect(() => () => bodyMaterial.dispose(), [bodyMaterial]);
 
-    // The cap's badge (drawn again once the fonts are in)
+    // The cap's badge, on the decal sheet the TV shares (painted again once the fonts are in)
     const badge = useMemo(() => {
         const geometry = towerBadgeGeometry(decalRect("towerBadge"));
         const material = new MeshBasicMaterial({
-            map: drawCrtDecals(),
+            map: crtDecalSheet(),
             transparent: true,
             depthWrite: false,
             toneMapped: false,
@@ -166,14 +190,12 @@ export function DvdTower() {
         });
         return { geometry, material };
     }, []);
+    useEffect(() => holdCrtDecals(badge.material, invalidate), [badge, invalidate]);
     useEffect(() => {
         let alive = true;
         void whenInsertFontsReady().then(() => {
             if (!alive) return;
-            const old = badge.material.map;
-            badge.material.map = drawCrtDecals();
-            badge.material.needsUpdate = true;
-            old?.dispose();
+            repaintCrtDecalsWithFonts();
             invalidate();
         });
         return () => {
@@ -183,7 +205,6 @@ export function DvdTower() {
     useEffect(
         () => () => {
             badge.geometry.dispose();
-            badge.material.map?.dispose();
             badge.material.dispose();
         },
         [badge]
@@ -204,7 +225,7 @@ export function DvdTower() {
         let atlas: ReturnType<typeof buildSpineAtlas> | null = null;
         void whenInsertFontsReady().then(() => {
             if (!alive) return;
-            atlas = buildSpineAtlas(videos, tier, TIER_BUDGETS[tier].maxTextureSize);
+            atlas = buildSpineAtlas(videos, sizes.dvdSpineCell, TIER_BUDGETS[tier].maxTextureSize);
             atlas.texture.anisotropy = Math.min(tier === "low" ? 2 : 8, gl.capabilities.getMaxAnisotropy());
             maps.spine.value = atlas.texture;
             caseAssets.layout.cases.forEach((entry, i) => {
@@ -220,12 +241,12 @@ export function DvdTower() {
             if (atlas && maps.spine.value === atlas.texture) maps.spine.value = null;
             atlas?.dispose();
         };
-    }, [caseAssets, videos, tier, maps, gl, invalidate]);
+    }, [caseAssets, videos, tier, sizes.dvdSpineCell, maps, gl, invalidate]);
 
     // Front sleeves: a few at a time, for the fanned cases and the one pulled out
     const sleeves = useRef<SleeveAtlas | null>(null);
     useEffect(() => {
-        const atlas = createSleeveAtlas(() => invalidate());
+        const atlas = createSleeveAtlas(() => invalidate(), sizes.dvdSleeveCell);
         sleeves.current = atlas;
         maps.cover.value = atlas.texture;
         return () => {
@@ -233,7 +254,7 @@ export function DvdTower() {
             if (sleeves.current === atlas) sleeves.current = null;
             atlas.dispose();
         };
-    }, [maps, invalidate]);
+    }, [maps, invalidate, sizes.dvdSleeveCell]);
 
     useEffect(() => {
         const atlas = sleeves.current;
@@ -252,7 +273,8 @@ export function DvdTower() {
             caseAssets.cover.needsUpdate = true;
             invalidate();
         });
-    }, [caseAssets, videos, videoId, invalidate]);
+        // The cell size too: a new size makes a new, empty atlas (the effect above), which needs filling
+    }, [caseAssets, videos, videoId, invalidate, sizes.dvdSleeveCell]);
 
     // A case picked on another face: bring that face round first
     useEffect(() => {
@@ -485,7 +507,7 @@ export function DvdTower() {
     return (
         <>
             <group ref={group} position={[bx, 0, bz]} rotation={[0, DVD_TOWER.yaw, 0]}>
-                <mesh geometry={body} material={bodyMaterial} raycast={noRaycast} />
+                {body && <mesh geometry={body} material={bodyMaterial} raycast={noRaycast} />}
                 <mesh geometry={badge.geometry} material={badge.material} raycast={noRaycast} renderOrder={1} />
                 {caseCount > 0 && (
                     <instancedMesh

@@ -21,13 +21,16 @@ import {
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { crateItemBySlug, crateSections, type CrateItem, type CrateSection } from "@/lib/room/catalog";
-import { damp, dragPosition, flickTarget, flipAmount, lean, settled, stockOffsets, wheelStep } from "@/lib/room/crate-math";
+import { boundsDelta, crateBoxBounds, damp, dragPosition, flickTarget, flipAmount, lean, settled, stockOffsets, wheelStep } from "@/lib/room/crate-math";
+import { BAKE_SHARED } from "@/lib/room/bake/manifest";
 import { ANCHORS, CRATE_YAW } from "@/lib/room/stations";
-import { TIER_BUDGETS, type QualityTier } from "@/lib/room/tier";
+import { roomTextureSizes } from "@/lib/room/texture-sizes";
+import type { QualityTier } from "@/lib/room/tier";
 import { COVER_RECT_ATTRIBUTE, createCoverInstancedMaterial } from "../materials/coverInstanced";
-import { playRoomSfx, useRoomStore } from "../store";
+import { peekBakedRoom } from "../bake/baked-room";
+import { playRoomSfx, selectBakedPart, useRoomStore } from "../store";
 import { buildCoverAtlas, type AtlasRect, type CoverAtlas } from "../textures/cover-atlas";
-import { drawCrateCardboard, drawDividerCards, type CardboardPrint } from "../textures/insert-canvas";
+import { CARDBOARD_REGIONS, drawCrateCardboard, drawDividerCards, type CardboardPrint } from "../textures/insert-canvas";
 import { Cassette } from "./Cassette";
 import { Hotspot } from "./Hotspot";
 import { CASE_SIZES, FACE_SIZES, heroInput, JewelCase } from "./JewelCase";
@@ -72,6 +75,12 @@ type Face = "px" | "nx" | "py" | "ny" | "pz" | "nz";
 const FACES: Face[] = ["px", "nx", "py", "ny", "pz", "nz"];
 
 // ── Layout ──────────────────────────────────────────────────────────────────
+
+/** The box length the crate last laid out (bake/bounds-check compares it with the glb's) */
+let lastCrateOuterLength = 0;
+export function crateOuterLength(): number {
+    return lastCrateOuterLength;
+}
 
 interface Slot {
     item: number;
@@ -226,8 +235,8 @@ function buildBox(print: CardboardPrint, length: number): BufferGeometry {
 }
 
 /** One flap, hinged along its local x = 0 edge and reaching out along +x; scaled per instance */
-function buildFlap(print: CardboardPrint): BufferGeometry {
-    const { plain, inside, edge } = print.regions;
+function buildFlap(regions: CardboardPrint["regions"]): BufferGeometry {
+    const { plain, inside, edge } = regions;
     const geometry = bakedBox([1, WALL, 1], [0.5, 0, 0], new Color(1, 1, 1), {
         regions: { py: inside, ny: plain, px: edge, nx: edge, pz: edge, nz: edge },
         floor: -WALL_HEIGHT,
@@ -295,7 +304,8 @@ function rectAttribute(rects: ReadonlyArray<AtlasRect | undefined>): InstancedBu
 }
 
 interface CrateAssets {
-    box: BufferGeometry;
+    /** Null with the baked room: the glb draws the box */
+    box: BufferGeometry | null;
     flap: BufferGeometry;
     body: BufferGeometry;
     divider: BufferGeometry;
@@ -305,20 +315,30 @@ interface CrateAssets {
     dispose(): void;
 }
 
-function buildAssets(items: ReadonlyArray<CrateItem>, layout: CrateLayout, tier: QualityTier, anisotropy: number, isPhone: boolean): CrateAssets {
-    // The box's printed cardboard: 2048 wide on a desktop, 1024 on Low and phones (11 MB → 2.7 MB)
-    const printWidth = tier === "low" || isPhone ? 1024 : 2048;
-    const print = drawCrateCardboard(printWidth);
-    print.texture.anisotropy = anisotropy;
+function buildAssets(
+    items: ReadonlyArray<CrateItem>,
+    layout: CrateLayout,
+    tier: QualityTier,
+    anisotropy: number,
+    isPhone: boolean,
+    baked: boolean
+): CrateAssets {
+    // The box's printed cardboard: 2048 wide on a desktop, 1024 on Low desktops and phones
+    // (11 MB → 2.7 MB), 512 on Low phones; the divider cards 384, 256 on Low, 128 on Low phones.
+    // With the baked room the glb draws the box, and the flaps read its picture (the exported
+    // canvas, same regions): no canvas is painted here
+    const sizes = roomTextureSizes(tier, isPhone);
+    const print = baked ? null : drawCrateCardboard(sizes.crateCardboard);
+    if (print) print.texture.anisotropy = anisotropy;
     const dividers = drawDividerCards(
         layout.dividers.map((divider) => ({ label: divider.section.label, accent: items[divider.section.start].accent })),
-        tier === "low" ? 256 : 384,
+        sizes.dividerCard,
         DIVIDER_HEIGHT / DIVIDER_WIDTH
     );
     dividers.texture.anisotropy = anisotropy;
 
-    const box = buildBox(print, layout.outerLength);
-    const flap = buildFlap(print);
+    const box = print ? buildBox(print, layout.outerLength) : null;
+    const flap = buildFlap(print?.regions ?? CARDBOARD_REGIONS);
     const body = buildBody(layout.slots.length, items, layout.slots);
     // Two quads per card, back to back, so the label reads right from both sides
     const divider = new PlaneGeometry(1, 1);
@@ -327,7 +347,7 @@ function buildAssets(items: ReadonlyArray<CrateItem>, layout: CrateLayout, tier:
         rectAttribute(dividers.rects.flatMap((rect, index) => [rect, dividers.backRects[index]]))
     );
 
-    const cardboard = new MeshBasicMaterial({ map: print.texture, vertexColors: true, toneMapped: false });
+    const cardboard = new MeshBasicMaterial({ map: print?.texture ?? null, vertexColors: true, toneMapped: false });
     const bodyMaterial = createBodyMaterial();
     const dividerMaterial = createCoverInstancedMaterial(dividers.texture, { alphaTest: 0.5 });
     dividerMaterial.color.setScalar(0.74);
@@ -341,9 +361,9 @@ function buildAssets(items: ReadonlyArray<CrateItem>, layout: CrateLayout, tier:
         bodyMaterial,
         dividerMaterial,
         dispose() {
-            [box, flap, body, divider].forEach((geometry) => geometry.dispose());
+            [box, flap, body, divider].forEach((geometry) => geometry?.dispose());
             [cardboard, bodyMaterial, dividerMaterial].forEach((material) => material.dispose());
-            print.texture.dispose();
+            print?.texture.dispose();
             dividers.texture.dispose();
         },
     };
@@ -446,8 +466,38 @@ export function Crate() {
     const layout = useMemo(() => layoutCrate(items), [items]);
     const anisotropy = Math.min(tier === "low" ? 4 : 8, gl.capabilities.getMaxAnisotropy());
     const isPhone = useRoomStore((state) => state.isPhone);
-    const assets = useMemo(() => buildAssets(items, layout, tier, anisotropy, isPhone), [items, layout, tier, anisotropy, isPhone]);
+    // The baked room's box was exported at one length; the catalog sets it. Within 1 mm the glb
+    // draws it, else this draws today's box and the glb's is hidden (store.bake.liveParts)
+    const boxMatches = useMemo(() => {
+        const part = BAKE_SHARED.parts.find((candidate) => candidate.name === "crate.box");
+        return !!part && boundsDelta(crateBoxBounds(layout.outerLength, ANCHORS.crate, CRATE_YAW, OUTER_WIDTH, WALL_HEIGHT), part) <= 0.001;
+    }, [layout]);
+    const bakedPart = useRoomStore(selectBakedPart("crate.box"));
+    const bakedBox = bakedPart && boxMatches;
+    useEffect(() => {
+        lastCrateOuterLength = layout.outerLength;
+        if (bakedPart && !boxMatches) useRoomStore.getState().setBakePartLive("crate.box");
+    }, [layout, bakedPart, boxMatches]);
+    const assets = useMemo(
+        () => buildAssets(items, layout, tier, anisotropy, isPhone, bakedBox),
+        [items, layout, tier, anisotropy, isPhone, bakedBox]
+    );
     useEffect(() => () => assets.dispose(), [assets]);
+    // Baked: the flaps read the glb crate box's current picture (the first frame's, then the
+    // tier's upgrade), again whenever the baked textures swap
+    const bakeVersion = useRoomStore((state) => state.bake.version);
+    useEffect(() => {
+        if (!bakedBox) return;
+        const map = peekBakedRoom()?.materials.get("crate-box")?.[0]?.map ?? null;
+        const old = assets.cardboard.map;
+        if (old === map) return;
+        assets.cardboard.map = map;
+        // The picture the glb box dropped (the first frame's, after an upgrade): no slot of the
+        // room uses it any more, so a frame drawn before this swap must not keep its GPU copy
+        old?.dispose();
+        assets.cardboard.needsUpdate = true;
+        invalidate();
+    }, [bakedBox, assets, bakeVersion, invalidate]);
 
     // Covers arrive after the box: the atlas loads in the background
     const [atlas, setAtlas] = useState<CoverAtlas | null>(null);
@@ -455,7 +505,7 @@ export function Crate() {
         if (items.length === 0) return;
         let cancelled = false;
         let built: CoverAtlas | null = null;
-        const job = buildCoverAtlas(items, TIER_BUDGETS[tier].atlasCell, (fraction) => {
+        const job = buildCoverAtlas(items, roomTextureSizes(tier, isPhone).coverCell, (fraction) => {
             const store = useRoomStore.getState();
             const progress = fraction * COVERS_SHARE;
             if (!cancelled && !store.ready && progress > store.loadProgress) store.setLoadProgress(progress);
@@ -483,7 +533,7 @@ export function Crate() {
             if (built && sharedAtlas === built) shareAtlas(null);
             built?.dispose();
         };
-    }, [items, tier, anisotropy]);
+    }, [items, tier, isPhone, anisotropy]);
 
     const covers = useMemo(() => {
         if (!atlas) return null;
@@ -763,7 +813,7 @@ export function Crate() {
     return (
         <>
             <group ref={group} position={ANCHORS.crate} rotation={[0, CRATE_YAW, 0]}>
-                <mesh geometry={assets.box} material={assets.cardboard} raycast={() => null} />
+                {assets.box && <mesh geometry={assets.box} material={assets.cardboard} raycast={() => null} />}
                 <instancedMesh
                     ref={flapMesh}
                     args={[assets.flap, assets.cardboard, 3]}

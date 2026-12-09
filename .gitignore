@@ -41,6 +41,20 @@ yarn-error.log*
 next-env.d.ts
 # Large local-only media: kept out of the web root so it is never served,
 # and out of git so it is never deployed.
-local-assets/
+local-assets/*
+# Except the crew's own tag that art/posters.yaml names (the poster build reads it; it isn't served).
+# The Malcolm X poster and the Panther collage are other people's work: this repo is public, so
+# their full-size originals and their rights notes (RIGHTS.md) stay on this machine (the site
+# serves its own smaller copies), and the poster build only runs here. The 17.5 MB train-piece GIF
+# and its still stay local too.
+!local-assets/room/
+local-assets/room/*
+!local-assets/room/artwork/
+local-assets/room/artwork/*
+!local-assets/room/artwork/loaf-tag-halo.webp
+!local-assets/room/artwork/loaf-tag-halo-paint.png
 public/LOST CITY.zip
 public/LOST CITY/
+
+# Internal planning notes (a rival site teardown, local scratch paths): kept off the public repo
+docs/head-and-shoulders-plan.md

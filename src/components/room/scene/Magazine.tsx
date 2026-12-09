@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo } from "react";
 import { useThree } from "@react-three/fiber";
 import { BackSide, FrontSide, type Material } from "three";
 import { MAGAZINE } from "@/lib/room/stations";
-import { TIER_BUDGETS } from "@/lib/room/tier";
+import { roomTextureSizes } from "@/lib/room/texture-sizes";
 import { createPaperMaterial } from "../materials/paper";
 import { useRoomStore, type RoomState } from "../store";
 import { COATED, canvasTexture, drawBlankSpread, pageFormat } from "../textures/book-pages";
@@ -28,8 +28,9 @@ import { PageFlipView, type FlipDims, type FlipInput, type FlipPlacement } from 
  *    inside a page, the panel's Read or Enter opens the reader at that article.
  *  - Opened straight at an article (?view=mag&who=shadow|oso|crew, or openMagazine({ article })),
  *    the read pages fold open together, the cover on their outside.
- *  - Pages at 1024 px each (a 2048 px spread) on High, 768 on desktop Mid, 512 on Low and
- *    phones; the cover stays drawn, the rest only while near the open spread.
+ *  - Pages at 1024 px each (a 2048 px spread) on High, 768 on desktop Mid, 512 on Low desktops
+ *    and Mid phones, 384 on Low phones; the cover stays drawn, the rest only while near the open
+ *    spread.
  * Reads the store; takes no props. Mounted by TableProps.
  */
 
@@ -71,11 +72,10 @@ export function Magazine() {
     const invalidate = useThree((state) => state.invalidate);
     const gl = useThree((state) => state.gl);
 
-    const budget = TIER_BUDGETS[tier];
     const small = tier === "low" || isPhone;
-    // Each page's texture width: 1024 on High, 768 on desktop Mid (its spreads are 14.8 MB a
-    // piece at 1024, with three or four held while it's open), 512 on Low and phones
-    const pageW = Math.min(small ? 512 : tier === "high" ? 1024 : 768, budget.maxTextureSize / 2);
+    // Each page's texture width (lib/room/texture-sizes): 1024 on High, 768 on desktop Mid, 512 on
+    // Low desktops and Mid phones, 384 on Low phones (a page shows about 150 px wide there)
+    const pageW = roomTextureSizes(tier, isPhone).magazinePage;
     const format = useMemo(() => pageFormat(pageW, W / D), [pageW]);
     const anisotropy = Math.min(small ? 4 : 8, gl.capabilities.getMaxAnisotropy());
     const leaves = issue.spreads.length;

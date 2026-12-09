@@ -61,10 +61,20 @@ const BLOCKS =
 
 /**
  * A photo added to prints.ts without a spot picked out still goes up — in rows
- * along the bottom of the wall, which grows to fit them.
+ * along the bottom of the wall, which grows to fit them. A row is 440 tall (a
+ * 3:4 print and the gap under it), or more where a longer print needs it.
  */
 function pasteUp(prints: GalleryPrint[]) {
+    const rowHeights: number[] = [];
     let unplaced = 0;
+    for (const print of prints) {
+        if (PLACEMENTS[print.id]) continue;
+        const row = Math.floor(unplaced++ / 4);
+        const card = BORDER + ((260 - BORDER * 2) * print.height) / print.width + MARGIN;
+        rowHeights[row] = Math.max(rowHeights[row] ?? 440, Math.ceil(card) + 64);
+    }
+    const rowTop = (row: number) => WALL_HEIGHT + rowHeights.slice(0, row).reduce((sum, h) => sum + h, 0);
+    unplaced = 0;
     const placed = prints.map((print) => {
         const at = PLACEMENTS[print.id];
         if (at) return { print, at };
@@ -75,7 +85,7 @@ function pasteUp(prints: GalleryPrint[]) {
             print,
             at: {
                 x: 40 + col * 290,
-                y: WALL_HEIGHT + row * 440,
+                y: rowTop(row),
                 w: 260,
                 r: col % 2 ? 2 : -2,
                 tape: "strip",
@@ -83,7 +93,7 @@ function pasteUp(prints: GalleryPrint[]) {
             } satisfies Placement,
         };
     });
-    return { placed, height: WALL_HEIGHT + Math.ceil(unplaced / 4) * 440 };
+    return { placed, height: rowTop(rowHeights.length) };
 }
 
 interface PasteUpWallProps {

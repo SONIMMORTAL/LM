@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { ArrowLeft, ShoppingBag, Volume2, VolumeX } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { LoafDeck } from "@/components/brand/LoafDeck";
@@ -61,62 +61,6 @@ function StationTabs({ station, className }: { station: StationId; className: st
                                     <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${current ? "bg-[#365332]" : "bg-[#9EC294]"}`} />
                                 )}
                                 {tabLabel(tab)}
-                            </button>
-                        </li>
-                    );
-                })}
-            </ul>
-        </nav>
-    );
-}
-
-/**
- * The phones' station chips: one short row that scrolls sideways (no bar behind it), each
- * chip a 44 px target round a 32 px pill, the current one cream and kept in view
- */
-function StationChips({ station, className }: { station: StationId; className: string }) {
-    const goTo = useRoomStore((state) => state.goTo);
-    const reducedMotion = useRoomStore((state) => state.reducedMotion);
-    const listRef = useRef<HTMLUListElement>(null);
-
-    // By hand rather than scrollIntoView, which could scroll the page under the room too
-    useEffect(() => {
-        const list = listRef.current;
-        const current = list?.querySelector<HTMLElement>('[aria-current="location"]')?.closest("li");
-        if (!list || !current) return;
-        const pad = 28;
-        const left = current.offsetLeft - pad;
-        const right = current.offsetLeft + current.offsetWidth + pad;
-        const behavior = reducedMotion ? "auto" : "smooth";
-        if (left < list.scrollLeft) list.scrollTo({ left: Math.max(0, left), behavior });
-        else if (right > list.scrollLeft + list.clientWidth) list.scrollTo({ left: right - list.clientWidth, behavior });
-    }, [station, reducedMotion]);
-
-    return (
-        <nav aria-label="Stations" className={className}>
-            <ul
-                ref={listRef}
-                className="hide-scrollbar relative flex items-center overflow-x-auto overscroll-x-contain px-1.5 [mask-image:linear-gradient(to_right,transparent,black_10px,black_calc(100%-22px),transparent)]"
-            >
-                {TABS.map((tab) => {
-                    const current = isCurrent(tab, station);
-                    return (
-                        <li key={tab} className="shrink-0">
-                            <button
-                                type="button"
-                                onClick={() => goTo(tab)}
-                                aria-current={current ? "location" : undefined}
-                                className="group flex h-11 items-center px-[3px] outline-none"
-                            >
-                                <span
-                                    className={`flex h-8 items-center whitespace-nowrap rounded-full px-3 font-mono text-[12px] font-bold uppercase tracking-[0.1em] transition-colors group-focus-visible:outline-2 group-focus-visible:outline-offset-1 group-focus-visible:outline-[#9EC294] ${
-                                        current
-                                            ? "bg-[#FAF9F6] text-[#141714] shadow-[0_4px_14px_rgba(0,0,0,0.35)]"
-                                            : "border border-white/20 bg-black/55 text-zinc-100 backdrop-blur-md group-active:bg-white/15"
-                                    }`}
-                                >
-                                    {tabLabel(tab)}
-                                </span>
                             </button>
                         </li>
                     );
@@ -191,8 +135,8 @@ function BagButton({ compact }: { compact: boolean }) {
  * magazine reader (z-40, later in the page), which covers the whole stage.
  *
  * Desktops and tablets get the full bar (useHudLayout "full"). Phones get a slim one: back,
- * where you are, the bag and one settings icon (sound and quality), with the stations as a row
- * of small chips under it in portrait, or inline in the one row on a phone held sideways.
+ * where you are, the bag and one settings icon (sound, haptics and quality); their stations are
+ * in the dock (hud/StationDock) along the bottom, or down the right edge held sideways.
  * The bar reports where it ends (setHudBottom, and --room-hud-h on the stage) so the phone
  * sheets, the phone TV and the short-screen cards stop under it.
  */
@@ -235,7 +179,7 @@ export function RoomHud({ onBack, onExit }: RoomHudProps) {
                 <div aria-hidden className="tiger-camo-strip h-1 w-full" />
                 <div
                     aria-hidden
-                    className={`absolute inset-x-0 top-0 -z-10 bg-gradient-to-b from-black/75 via-black/35 to-transparent ${sideways ? "h-20" : "h-32"}`}
+                    className={`absolute inset-x-0 top-0 -z-10 bg-gradient-to-b from-black/75 via-black/35 to-transparent ${sideways ? "h-20" : "h-24"}`}
                 />
                 {/* safe-top pads the notch (with viewport-fit=cover); the row keeps its 48 px under it, and clear of the sides' insets */}
                 <header className="pointer-events-auto safe-top">
@@ -251,15 +195,13 @@ export function RoomHud({ onBack, onExit }: RoomHudProps) {
                                 <LoafDeck size={34} />
                             </span>
                         )}
-                        <p aria-hidden className={`min-w-0 truncate pl-0.5 font-display uppercase leading-none tracking-[0.05em] text-white ${sideways ? "max-w-[11rem] text-[19px]" : "flex-1 text-[21px]"}`}>
+                        <p aria-hidden className={`min-w-0 flex-1 truncate pl-0.5 font-display uppercase leading-none tracking-[0.05em] text-white ${sideways ? "text-[19px]" : "text-[21px]"}`}>
                             {canGoBack ? where : "Loaf Records"}
                         </p>
-                        {sideways && <StationChips station={station} className="min-w-0 flex-1" />}
                         <BagButton compact />
                         <RoomSettingsMenu onExit={onExit} />
                     </div>
                 </header>
-                {!sideways && <StationChips station={station} className={`pointer-events-auto -mt-0.5 ${SIDE_INSETS}`} />}
             </div>
         );
     }

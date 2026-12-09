@@ -30,6 +30,8 @@ export interface RoomExperienceProps {
     quality: QualityChoice;
     renderer: string | null;
     debug: boolean;
+    /** Draw the baked lighting (false with ?bake=0) */
+    bake: boolean;
     /** Leave for the 2D home: the gate shows the poster room (and toasts for failures) */
     onExit: (reason: RoomExitReason) => void;
     /** P0 is on screen: the gate cancels its ready timer and clears the crash flag after 10 s more */

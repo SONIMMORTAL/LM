@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Gauge, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
+import { Check, ChevronDown, Film, Gauge, SlidersHorizontal, Smartphone, Volume2, VolumeX } from "lucide-react";
 import { QUALITY_CHOICES, type QualityChoice } from "@/lib/room/tier";
-import { useRoomStore } from "../store";
+import { hapticTick, hapticsSupported } from "../haptics";
+import { useFilmLook } from "../materials/postfxSettings";
+import { clearSavedTier, saveTier } from "../saved-tier";
+import { selectBaked, useRoomStore } from "../store";
 import type { RoomExitReason } from "../types";
 
 export interface QualityMenuProps {
@@ -24,8 +27,9 @@ const ITEMS = '[role="menuitemradio"], [role="menuitemcheckbox"]';
 /**
  * The menu's shared workings: open state, closing on a click outside, the choices (High is
  * hidden on phones), picking one (a tier sets the store's quality and tier, RoomExperience
- * remounts the canvas for it; Auto hands the tier back to the runtime monitor; 2D leaves the
- * room for the poster room) and the arrow keys, Home/End, Esc and Tab inside it
+ * remounts the canvas for it, and it's saved for this GPU so later visits start there; Auto
+ * hands the tier back to the runtime monitor; 2D leaves the room for the poster room) and the
+ * arrow keys, Home/End, Esc and Tab inside it
  */
 function useQualityMenu(onExit: (reason: RoomExitReason) => void, focusFirst: string) {
     const quality = useRoomStore((state) => state.quality);
@@ -60,7 +64,14 @@ function useQualityMenu(onExit: (reason: RoomExitReason) => void, focusFirst: st
         // The chosen item is about to unmount with the menu: keep focus on the menu's button
         focusButton();
         store.setQuality(choice);
-        if (choice !== "auto") store.setTier(choice, "chosen");
+        if (choice !== "auto") {
+            store.setTier(choice, "chosen");
+            // Kept for this GPU, so the next visit or a reload starts there too
+            saveTier(store.renderer, choice);
+        } else {
+            // Auto goes back to choosing from the device on the next visit
+            clearSavedTier();
+        }
         store.announce(`Quality: ${LABELS[choice]}`);
     };
 
@@ -118,6 +129,83 @@ function QualityItems({ choices, quality, choose, roomy }: { choices: QualityCho
     );
 }
 
+/** A switch in the menu (menuitemcheckbox): an icon, a name, a hint and the toggle drawn on the right */
+function SwitchItem({ on, onToggle, icon, name, hint }: { on: boolean; onToggle: () => void; icon: ReactNode; name: string; hint: string }) {
+    return (
+        <li role="none">
+            <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={on}
+                tabIndex={-1}
+                onClick={onToggle}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-[#141714]/[0.06] focus-visible:bg-[#9EC294]/30"
+            >
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[#365332]">{icon}</span>
+                <span className="flex flex-1 flex-col">
+                    <span className="font-mono text-[11px] font-bold uppercase tracking-[0.2em]">{name}</span>
+                    <span className="text-[13px] text-[#61675E]">{hint}</span>
+                </span>
+                <span aria-hidden className={`flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${on ? "bg-[#365332]" : "bg-[#141714]/15"}`}>
+                    <span className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? "translate-x-4" : ""}`} />
+                </span>
+            </button>
+        </li>
+    );
+}
+
+/**
+ * Android's vibration under the thumb (haptics.ts): only where the browser can vibrate, so
+ * never on an iPhone or iPad. Turning it on gives one tick to feel
+ */
+function HapticsItem() {
+    const haptics = useRoomStore((state) => state.haptics);
+    const setHaptics = useRoomStore((state) => state.setHaptics);
+    if (!hapticsSupported()) return null;
+    return (
+        <SwitchItem
+            on={haptics}
+            onToggle={() => {
+                setHaptics(!haptics);
+                if (!haptics) hapticTick();
+            }}
+            icon={<Smartphone className="h-4 w-4" aria-hidden />}
+            name="Vibration"
+            hint="A tick as you move between stations"
+        />
+    );
+}
+
+/**
+ * The film look (scene/PostFX: glow on the lights, the grade, vignette, grain): desktops on
+ * Mid or High only, so never on a phone. Auto has it on for High; switching saves an explicit
+ * on or off and rebuilds the canvas (as a quality change does), so focus goes back to the
+ * menu's button first
+ */
+function FilmItem({ onSwitch }: { onSwitch: () => void }) {
+    const film = useFilmLook();
+    // With the baked lighting (High only) the pass is the approved colour grade: no glow, no grain
+    const baked = useRoomStore(selectBaked);
+    if (!film.available) return null;
+    const name = baked ? "Colour grade" : "Film look";
+    return (
+        <>
+            <SwitchItem
+                on={film.on}
+                onToggle={() => {
+                    onSwitch();
+                    film.toggle();
+                    useRoomStore.getState().announce(`${name} ${film.on ? "off" : "on"}`);
+                }}
+                icon={<Film className="h-4 w-4" aria-hidden />}
+                name={name}
+                hint={baked ? "The room's finished colour" : "Glow, colour grade and grain"}
+            />
+            <li role="separator" className="mx-2 my-1 border-t border-[#141714]/10" />
+        </>
+    );
+}
+
 function MenuCard({ id, label, onKeyDown, className, children }: { id: string; label: string; onKeyDown: (event: KeyboardEvent<HTMLUListElement>) => void; className: string; children: ReactNode }) {
     return (
         <ul
@@ -138,6 +226,11 @@ export function QualityMenu({ onExit }: QualityMenuProps) {
         onExit,
         '[role="menuitemradio"][aria-checked="true"]'
     );
+    const isPhone = useRoomStore((state) => state.isPhone);
+    const switchFilm = () => {
+        setOpen(false);
+        rootRef.current?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
+    };
 
     return (
         <div ref={rootRef} className="relative">
@@ -156,6 +249,14 @@ export function QualityMenu({ onExit }: QualityMenuProps) {
             </button>
             {open && (
                 <MenuCard id={menuId} label="Quality" onKeyDown={onMenuKeyDown} className="top-11 w-56">
+                    {/* A touch tablet swipes between stations too: its vibration switch is here */}
+                    {isPhone && hapticsSupported() && (
+                        <>
+                            <HapticsItem />
+                            <li role="separator" className="mx-2 my-1 border-t border-[#141714]/10" />
+                        </>
+                    )}
+                    <FilmItem onSwitch={switchFilm} />
                     <QualityItems choices={choices} quality={quality} choose={choose} />
                 </MenuCard>
             )}
@@ -164,8 +265,8 @@ export function QualityMenu({ onExit }: QualityMenuProps) {
 }
 
 /**
- * The phone bar's one settings button (a small round icon): the room's sounds on or off, then
- * the quality choices, in one short menu under the bar. Same keys as the desktop chip: arrows
+ * The phone bar's one settings button (a small round icon): the room's sounds on or off, the
+ * vibration on or off (Android only), then the quality choices, in one short menu under the bar. Same keys as the desktop chip: arrows
  * move, Home/End jump, Esc or Tab closes and hands focus back to the button.
  */
 export function RoomSettingsMenu({ onExit }: QualityMenuProps) {
@@ -194,30 +295,14 @@ export function RoomSettingsMenu({ onExit }: QualityMenuProps) {
             </button>
             {open && (
                 <MenuCard id={menuId} label="Room settings" onKeyDown={onMenuKeyDown} className="top-12 max-h-[calc(100dvh-3.75rem)] w-[min(17rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain">
-                    <li role="none">
-                        <button
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={!sfxMuted}
-                            tabIndex={-1}
-                            onClick={toggleSfx}
-                            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-[#141714]/[0.06] focus-visible:bg-[#9EC294]/30"
-                        >
-                            <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[#365332]">
-                                {sfxMuted ? <VolumeX className="h-4 w-4" aria-hidden /> : <Volume2 className="h-4 w-4" aria-hidden />}
-                            </span>
-                            <span className="flex flex-1 flex-col">
-                                <span className="font-mono text-[11px] font-bold uppercase tracking-[0.2em]">Room sounds</span>
-                                <span className="text-[13px] text-[#61675E]">Crate flips, the tape deck, the needle</span>
-                            </span>
-                            <span
-                                aria-hidden
-                                className={`flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${sfxMuted ? "bg-[#141714]/15" : "bg-[#365332]"}`}
-                            >
-                                <span className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${sfxMuted ? "" : "translate-x-4"}`} />
-                            </span>
-                        </button>
-                    </li>
+                    <SwitchItem
+                        on={!sfxMuted}
+                        onToggle={toggleSfx}
+                        icon={sfxMuted ? <VolumeX className="h-4 w-4" aria-hidden /> : <Volume2 className="h-4 w-4" aria-hidden />}
+                        name="Room sounds"
+                        hint="Crate flips, the tape deck, the needle"
+                    />
+                    <HapticsItem />
                     <li role="separator" className="mx-2 my-1 border-t border-[#141714]/10" />
                     <li aria-hidden className="px-2.5 pb-0.5 pt-1 font-mono text-[9px] font-bold uppercase tracking-[0.24em] text-[#365332]">
                         Quality · {current}

@@ -2,8 +2,8 @@
 "use no memo";
 
 import { CanvasTexture, LinearMipmapLinearFilter, SRGBColorSpace } from "three";
+import { sleeveAtlasSize, spineAtlasSize } from "@/lib/room/texture-sizes";
 import type { RoomVideo, VideoCategory } from "@/lib/room/videos";
-import type { QualityTier } from "@/lib/room/tier";
 import { loadImage } from "./cover-atlas";
 import { bodyFamily, displayFamily } from "./insert-canvas";
 import { drawThumbnailCover, fitFont, fitText, MONO_FAMILY, wrapText } from "./crt-canvas";
@@ -20,10 +20,6 @@ import { optimizedUrl } from "./optimized-url";
 /** A rect in an atlas, in uv units: [u, v, width, height] with v from the bottom */
 export type AtlasRect = readonly [number, number, number, number];
 
-/** An Amaray sleeve's spine is 190 × 14 mm */
-const SPINE_ASPECT = 190 / 14;
-/** And its front 135 × 190 mm */
-export const SLEEVE_ASPECT = 135 / 190;
 
 interface SpineStyle {
     background: string;
@@ -109,20 +105,12 @@ function drawSpine(ctx: CanvasRenderingContext2D, video: RoomVideo, x: number, y
 }
 
 /**
- * Every video's spine in one atlas, two columns wide: 512 × 38 px cells (Mid and High) or
- * 384 × 28 (Low), shrinking if a long shelf would pass the tier's texture limit
+ * Every video's spine in one atlas, two columns wide: `cellWidth` px cells (lib/room/texture-sizes:
+ * 512 × 38 on Mid and High, 384 × 28 on Low, 192 × 14 on Low phones), shrinking if a long shelf
+ * would pass the tier's texture limit
  */
-export function buildSpineAtlas(videos: ReadonlyArray<RoomVideo>, tier: QualityTier, maxSize: number): SpineAtlas {
-    const columns = 2;
-    let cellW = tier === "low" ? 384 : 512;
-    let cellH = Math.round(cellW / SPINE_ASPECT);
-    const rows = Math.max(1, Math.ceil(videos.length / columns));
-    while (rows * cellH > maxSize && cellW > 192) {
-        cellW = Math.round(cellW * 0.8);
-        cellH = Math.round(cellW / SPINE_ASPECT);
-    }
-    const width = cellW * columns;
-    const height = Math.min(maxSize, Math.ceil((rows * cellH) / 4) * 4);
+export function buildSpineAtlas(videos: ReadonlyArray<RoomVideo>, cellWidth: number, maxSize: number): SpineAtlas {
+    const { cellW, cellH, columns, width, height } = spineAtlasSize(videos.length, cellWidth, maxSize);
     const [canvas, ctx] = makeCanvas(width, height);
     const rects = new Map<string, AtlasRect>();
     const inset = 1;
@@ -232,17 +220,12 @@ export interface SleeveAtlas {
 }
 
 /**
- * A few sleeves at a time: 8 cells of 256 × 360 px in a 1024 × 720 canvas. A video that needs
- * a cell gets the free one or the one used longest ago; its thumbnail is drawn when it
- * arrives, and `onChange` asks for a frame.
+ * A few sleeves at a time: 8 cells of 256 × 360 px in a 1024 × 720 canvas (`cellWidth` 128 on Low
+ * phones: 512 × 360). A video that needs a cell gets the free one or the one used longest ago;
+ * its thumbnail is drawn when it arrives, and `onChange` asks for a frame.
  */
-export function createSleeveAtlas(onChange: () => void): SleeveAtlas {
-    const columns = 4;
-    const rowsCount = 2;
-    const cellW = 256;
-    const cellH = Math.round(cellW / SLEEVE_ASPECT);
-    const width = cellW * columns;
-    const height = cellH * rowsCount;
+export function createSleeveAtlas(onChange: () => void, cellWidth = 256): SleeveAtlas {
+    const { cellW, cellH, columns, rows: rowsCount, width, height } = sleeveAtlasSize(cellWidth);
     const [canvas, ctx] = makeCanvas(width, height);
     ctx.fillStyle = "#101112";
     ctx.fillRect(0, 0, width, height);

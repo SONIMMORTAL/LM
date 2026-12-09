@@ -28,6 +28,22 @@ const nextConfig: NextConfig = {
           { key: 'Cross-Origin-Opener-Policy', value: 'same-origin-allow-popups' },
         ],
       },
+      // The room's art (/room: the pre-sized copies and the merch renders), the brand images
+      // and the intro film. Files in public/ otherwise go out with max-age=0, so every visit
+      // asks again for each of the room's ~100 pictures before it can draw them, one round
+      // trip each. These names aren't content hashes and do get replaced, so the browser keeps
+      // them an hour, then shows its copy while it checks for a new one (for a day).
+      ...['/room/:path*', '/brand/:path*', '/intro/:path*'].map((source) => ({
+        source,
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=3600, stale-while-revalidate=86400' }],
+      })),
+      // The baked room (scripts/room/bake/sync-site.mjs): every name under /room/bake/ is a
+      // content hash, and the Basis transcoder's folder is named by three's version, so these
+      // never change in place. Listed after /room/:path* so this value wins on these paths.
+      ...['/room/bake/:path*', '/room/basis/:path*'].map((source) => ({
+        source,
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }],
+      })),
     ];
   },
   async redirects() {

@@ -80,7 +80,8 @@ export const ANCHORS = {
     stereoUnitWidth: 0.6,
     speakerLeft: [-1.0, 0, -3.1] as Vec3,
     speakerRight: [1.0, 0, -3.1] as Vec3,
-    neonLoaf: [0, 2.4, -3.45] as Vec3,
+    /** The middle of the wall screen's picture over the stereo (WALL_SCREEN), where the LOAF neon hung */
+    wallScreen: [0, 2.37, -3.4455] as Vec3,
     /** The cardboard crate's base centre, on a pallet table */
     crate: [3.4, 0.55, 0.6] as Vec3,
     loafmanAtCrate: [2.6, 0, 1.2] as Vec3,
@@ -93,6 +94,40 @@ export const ANCHORS = {
     couch: [0, 0, 1.4] as Vec3,
     pendant: [0, 2.6, 0.2] as Vec3,
 } as const;
+
+/**
+ * The flat screen on the back wall over the stereo, where the LOAF neon hung: a 16:9 panel
+ * playing the LOAF train piece (scene/StereoScreen), inside the posters' "neon-panel" keep-out
+ * (back wall x −0.95…0.95, y 1.88…2.86; scripts/room/posters-layout). Sizes in metres; the
+ * glass sits `glassZ` off the wall, the bezel's lip a few millimetres proud of it.
+ */
+export const WALL_SCREEN = {
+    centre: ANCHORS.wallScreen,
+    /** The lit picture */
+    picture: { width: 1.4, height: 0.7875 },
+    /** Unlit black glass between the picture and the bezel, each side */
+    border: 0.008,
+    /** The bezel's width at the top and sides, and the slightly deeper chin */
+    bezel: 0.012,
+    chin: 0.02,
+    /** The panel's back is this far off the wall (a slim wall mount), its front face at glassZ */
+    standoff: 0.025,
+    glassZ: ANCHORS.wallScreen[2],
+    /** How far the bezel's lip stands proud of the glass */
+    lip: 0.0035,
+} as const;
+
+/** The screen's outer edges (bezel included) on the wall: x and y extents */
+export function wallScreenBounds(): { left: number; right: number; bottom: number; top: number } {
+    const { centre, picture, border, bezel, chin } = WALL_SCREEN;
+    const halfW = picture.width / 2 + border + bezel;
+    return {
+        left: centre[0] - halfW,
+        right: centre[0] + halfW,
+        bottom: centre[1] - picture.height / 2 - border - chin,
+        top: centre[1] + picture.height / 2 + border + bezel,
+    };
+}
 
 // ── Turned frames ──────────────────────────────────────────────────────────────
 
@@ -732,18 +767,44 @@ export const OVERVIEW_PARALLAX_DEG = 3;
  */
 export const GLIDE_SMOOTH_TIME = 0.25;
 
-/** The phone's entry pose: the room seen from above the shutter, about 35° down, like a map */
-export const PHONE_MAP_POSE: StationPose = { position: [0, 3.0, 4.2], target: [0, 0.5, 0.6] };
+/**
+ * The phone's entry pose: the room seen through the shutter opening from just outside it,
+ * about 13° down. It used to look in from above the opening (3 m up, 35° down, like a map),
+ * but from up there the pendant bulb over the table hangs right in front of the wall screen
+ * over the stereo, whatever the tilt: below about 2.1 m the bulb clears the screen's top. On a
+ * 390 × 844 portrait screen the screen sits whole under the top bar (its top edge about 146 px
+ * down), the stereo under it and the coffee table above the couch and the dock
+ */
+export const PHONE_MAP_POSE: StationPose = { position: [0, 1.95, 4.6], target: [0, 0.9, 0] };
 
 /** Padding for CameraControls.fitToBox on portrait phones, as fractions of the box */
 export const PHONE_FIT_PADDING: PhonePadding = { paddingTop: 0.08, paddingBottom: 0.32, paddingLeft: 0.06, paddingRight: 0.06 };
 
 /**
- * The HUD tabs (and the phone's swipe ring): the new releases on the counter first, then the
- * zones in walking order round the room. The DVD tower is part of the TV corner's tab; its
- * own station is a click away
+ * The HUD tabs, the phone's dock and its swipe ring: a clockwise walk along the walls, seen from
+ * above with the shutter at the bottom. It starts at the new releases on the counter by the
+ * shutter (front left, x ≈ −3.5), goes up the left wall to the clothing rail (x −4.07), along
+ * the back wall past the accessory wall (back left) to the stereo (back centre) and the TV
+ * corner (back right), then down the right wall to the crate (x 3.4). The coffee table in the
+ * middle is the hub: the ring closes through it, crate → table → counter, which is also the
+ * walk back across the room. The DVD tower is part of the TV corner's stop; its own station is
+ * a tap away there, and a swipe from it walks on as from the TV.
  */
-export const RING_ORDER: ZoneId[] = ["shelf", "crate", "tv", "stereo", "accessories", "rack", "table"];
+export const RING_ORDER: ZoneId[] = ["shelf", "rack", "accessories", "stereo", "tv", "crate", "table"];
+
+/**
+ * The stop `delta` steps round the ring from `station`, wrapping. The DVD tower counts as the
+ * TV corner. From the shutter or the overview, a step forward starts the walk at the counter
+ * and a step back starts it at the hub.
+ */
+export function ringNeighbour(station: StationId, delta: number): ZoneId {
+    const from = station === "dvd" ? "tv" : station;
+    const index = RING_ORDER.indexOf(from as ZoneId);
+    const count = RING_ORDER.length;
+    if (index < 0) return delta >= 0 ? RING_ORDER[0] : RING_ORDER[count - 1];
+    const step = Math.trunc(delta) || 0;
+    return RING_ORDER[(((index + step) % count) + count) % count];
+}
 
 /** Every zone is built */
 export const LIVE_ZONES: ReadonlyArray<ZoneId> = ["shelf", "crate", "stereo", "tv", "dvd", "rack", "accessories", "table"];

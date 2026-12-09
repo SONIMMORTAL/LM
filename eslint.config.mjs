@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // One-off CommonJS maintenance scripts — they are meant to use require().
     "scripts/**",
+    // three.js's Basis transcoder, copied unchanged (served to KTX2Loader, not our code).
+    "public/room/basis/**",
   ]),
 ]);
 

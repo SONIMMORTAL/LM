@@ -1,6 +1,7 @@
 /**
  * The black book on the coffee table: a portrait hardcover sketchbook holding the gallery's
- * prints (components/gallery/prints galleryPrints) in the order the gallery reads them, and
+ * prints (components/gallery/prints galleryPrints, less ROOM_EXCLUDED_PRINTS) in the order the
+ * gallery reads them, and
  * the maths of turning its pages: which page is where, how thick each side's stack is as you
  * read, and how a page bends as it's dragged over.
  *
@@ -39,15 +40,42 @@ export interface BlackBook {
     prints: GalleryPrint[];
 }
 
-/** Wider than this (width / height) runs across a spread */
-export const LANDSCAPE_RATIO = 1.15;
+/**
+ * Archive prints the room leaves out, of the book as of the poster walls: the ones with other
+ * companies' characters, marks or covers in the frame, and the ones signed by an artist outside
+ * the label with no permission on record. art/posters.yaml lists the same files under
+ * `excluded:` with the reasons, and tests/room-posters.test.mts keeps the two lists in step.
+ * (The site's own /gallery page is the owner's call and isn't changed here.) Ids, not paths, so
+ * scripts/room/static-images.mts can skip pre-sizing copies of them.
+ */
+export const ROOM_EXCLUDED_PRINTS: ReadonlySet<string> = new Set([
+    "box-truck-spider",
+    "box-truck-ladder",
+    "box-truck-portrait",
+    "blackbook-graveyard",
+    "hallway-record",
+    "dj-set",
+    "blackbook-extra-ketchup",
+    "noxer-canvas",
+    "areo-clown",
+]);
+
+/** The gallery's prints that go in the room's book, in the gallery's order */
+export const roomBookPrints: readonly GalleryPrint[] = galleryPrints.filter((print) => !ROOM_EXCLUDED_PRINTS.has(print.id));
+
+/**
+ * Wider than this (width / height) runs across a spread. A print only a little wider than square
+ * would sit across the gutter barely wider than one page, the fold and the ribbon through the
+ * middle of it, so it gets a page of its own instead
+ */
+export const LANDSCAPE_RATIO = 1.2;
 
 export function isLandscape(print: Pick<GalleryPrint, "width" | "height">): boolean {
     return print.width / print.height > LANDSCAPE_RATIO;
 }
 
 /** The book's pages from the prints, in order (see the file comment for the rules) */
-export function buildBlackBook(prints: ReadonlyArray<GalleryPrint> = galleryPrints): BlackBook {
+export function buildBlackBook(prints: ReadonlyArray<GalleryPrint> = roomBookPrints): BlackBook {
     const pages: Array<Omit<BookPage, "index">> = [{ kind: "cover" }, { kind: "endpaper" }, { kind: "title" }];
     const queue = [...prints];
     const placed: GalleryPrint[] = [];

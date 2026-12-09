@@ -35,8 +35,11 @@ import {
     type PhonePadding,
     type StationId,
     type StationPose,
+    type ZoneId,
 } from "@/lib/room/stations";
-import { selectShotRequest, useRoomStore, type RoomState } from "../store";
+import { cameraArrived } from "../haptics";
+import { DOCK_RAIL_WIDTH } from "../hud/layout";
+import { onStationDrag, selectShotRequest, stationDrag, useRoomStore, type RoomState } from "../store";
 import { setContinuous } from "./Ticker";
 
 /**
@@ -58,6 +61,12 @@ import { setContinuous } from "./Ticker";
  *    overview follows a fine pointer by ±OVERVIEW_PARALLAX_DEG.
  * FOV follows fovFor() (damped), store.portrait follows the viewport, and the canvas is
  * invalidated only while the camera actually moves.
+ *
+ * Swipes between stations (hud/StationSwipe, through store stationDrag): while a finger drags
+ * sideways the camera follows it from the station's shot toward the next one's, at the tier's
+ * moving DPR and drawing only when the finger moves. Let go short of the line and it springs
+ * back (a glide to the station's shot); past it, goTo's glide carries on from where the finger
+ * left the camera. When a glide a dock tap or a swipe started ends, haptics gets its arrival buzz.
  */
 
 let installed = false;
@@ -178,7 +187,28 @@ function setFov(camera: PerspectiveCamera, fov: number): void {
     camera.updateProjectionMatrix();
 }
 
-function shotFor(state: RoomState, aspect: number): Shot {
+/** The canvas the shot is for, CSS px */
+interface View {
+    width: number;
+    height: number;
+}
+
+/**
+ * A screen on its side under 500 px tall (the HUD's phone-landscape layout): the open book's or
+ * magazine's card (hud/ZonePanel, 350–360 px wide from 16–24 px in) takes the left ~45% and the
+ * dock's rail the right edge. Where the middle of the band between them is, as a fraction of
+ * the half-width right of centre (NDC x); 0 for any other shot or screen
+ */
+function readingBandShift(state: RoomState, view: View): number {
+    if (view.height >= 500 || view.width <= view.height) return 0;
+    const sub = selectShotRequest(state)?.sub;
+    if (sub !== "book" && sub !== "mag") return 0;
+    const cardRight = (view.width >= 640 ? 24 : 16) + Math.min(360, view.width - 32);
+    return Math.max(0, (cardRight - DOCK_RAIL_WIDTH) / view.width);
+}
+
+function shotFor(state: RoomState, view: View): Shot {
+    const aspect = view.width / Math.max(1, view.height);
     const baseFov = fovFor(state.isPhone, aspect);
     const boxFraming = usesBoxFraming(state.isPhone, aspect);
     const station: StationId = state.station;
@@ -188,6 +218,13 @@ function shotFor(state: RoomState, aspect: number): Shot {
     const zone = request ? zoneShot(request) : { pose: DESKTOP_STATIONS[station], focalX: 0, frame: null };
     if (boxFraming && zone.frame) return fitZoneShot(zone.pose, zone.frame, aspect, baseFov, "padding" in zone ? zone.padding : undefined);
     const focal = new Vector3(state.inspectSlug ? INSPECT_FOCAL_X : zone.focalX, 0, 0);
+    // The reading shot on a short landscape screen: slide the camera left so the spread sits in
+    // the band the card leaves, not under it (half the visible width at the target, times the shift)
+    const shift = readingBandShift(state, view);
+    if (shift > 0) {
+        const distance = vec(zone.pose.position).distanceTo(vec(zone.pose.target));
+        focal.x -= shift * distance * Math.tan((baseFov * DEG) / 2) * aspect;
+    }
     return poseShot(zone.pose, baseFov, focal);
 }
 
@@ -196,6 +233,64 @@ function shotKey(state: RoomState): string {
     const request = selectShotRequest(state);
     const railZ = request?.railZ;
     return `${state.station}|${state.inspectSlug ? "inspect" : ""}|${state.isPhone}|${request?.sub ?? ""}|${typeof railZ === "number" ? railZ.toFixed(3) : ""}`;
+}
+
+/**
+ * The state a swipe toward `to` would arrive in: goTo puts down whatever is lifted or open
+ * (leaveZones), so the shot is the station's own
+ */
+function previewState(state: RoomState, to: ZoneId): RoomState {
+    return {
+        ...state,
+        station: to,
+        inspectSlug: null,
+        tv: { ...state.tv, playing: false },
+        book: { ...state.book, open: false },
+        mag: { ...state.mag, open: false },
+        rack: { ...state.rack, productId: null, phase: "browse" },
+    };
+}
+
+/** How far toward the next station the camera has come for a finger `progress` of the way: eased in, so a small wobble barely moves it */
+function followAmount(progress: number): number {
+    const p = MathUtils.clamp(progress, 0, 1);
+    return 0.85 * p * p * (3 - 2 * p);
+}
+
+const _sphericalA = new Spherical();
+const _sphericalB = new Spherical();
+const _offset = new Vector3();
+const _lerpTarget = new Vector3();
+const _lerpPosition = new Vector3();
+
+/**
+ * Put the camera `t` of the way from shot `a` to shot `b` at once: the target slides straight
+ * across, and the view turns about it the short way round (camera-controls' own lerp doesn't
+ * wrap the azimuth, so a turn across ±180° would spin the long way)
+ */
+function placeBetween(controls: CameraControlsImpl, camera: PerspectiveCamera, a: Shot, b: Shot, t: number): number {
+    _sphericalA.setFromVector3(_offset.copy(a.position).sub(a.target));
+    _sphericalB.setFromVector3(_offset.copy(b.position).sub(b.target));
+    let turn = _sphericalB.theta - _sphericalA.theta;
+    if (turn > Math.PI) turn -= 2 * Math.PI;
+    else if (turn < -Math.PI) turn += 2 * Math.PI;
+    _sphericalB.set(
+        MathUtils.lerp(_sphericalA.radius, _sphericalB.radius, t),
+        MathUtils.lerp(_sphericalA.phi, _sphericalB.phi, t),
+        _sphericalA.theta + turn * t
+    );
+    _lerpTarget.copy(a.target).lerp(b.target, t);
+    _lerpPosition.setFromSpherical(_sphericalB).add(_lerpTarget);
+    void controls.setLookAt(_lerpPosition.x, _lerpPosition.y, _lerpPosition.z, _lerpTarget.x, _lerpTarget.y, _lerpTarget.z, false);
+    void controls.setFocalOffset(
+        MathUtils.lerp(a.focal.x, b.focal.x, t),
+        MathUtils.lerp(a.focal.y, b.focal.y, t),
+        MathUtils.lerp(a.focal.z, b.focal.z, t),
+        false
+    );
+    const fov = MathUtils.lerp(a.fov, b.fov, t);
+    if (Math.abs(camera.fov - fov) > 0.01) setFov(camera, fov);
+    return fov;
 }
 
 export function CameraRig() {
@@ -223,16 +318,22 @@ export function CameraRig() {
         theta: 0,
         phi: 0,
         parallax: false,
+        view: { width: 1, height: 1 } as View,
+        /** The two shots a swipe is between, kept while it lasts (key: from's shot and the target) */
+        dragKey: "",
+        dragFrom: null as Shot | null,
+        dragTo: null as Shot | null,
     });
 
     useEffect(() => () => controls.dispose(), [controls]);
 
     const aspect = size.width / Math.max(1, size.height);
+    const { width, height } = size;
 
     // Aim at the store's station: on mount (a cut), on station/inspect changes and on resize
     useEffect(() => {
         const aim = (state: RoomState, transition: boolean) => {
-            const shot = shotFor(state, aspect);
+            const shot = shotFor(state, { width, height });
             const r = rig.current;
             const glide = transition && r.aimed && !state.reducedMotion;
             setClamps(controls, null);
@@ -263,18 +364,36 @@ export function CameraRig() {
         };
 
         const state = useRoomStore.getState();
+        rig.current.view = { width, height };
+        rig.current.dragKey = "";
         // First aim is a cut; a resize re-aims without gliding too
         aim(state, false);
         state.setPortrait(isPortrait(aspect));
 
-        let key = shotKey(state);
-        return useRoomStore.subscribe((next) => {
-            const nextKey = shotKey(next);
+        // ?debug=room: a QA pose (BakeDebug) holds the camera; letting it go cuts back to the station
+        const keyOf = (s: RoomState) => `${shotKey(s)}${s.debugPose ? "|pose" : ""}`;
+        let key = keyOf(state);
+        let posed = !!state.debugPose;
+        const unsubscribe = useRoomStore.subscribe((next) => {
+            const nextKey = keyOf(next);
             if (nextKey === key) return;
             key = nextKey;
-            aim(next, true);
+            const wasPosed = posed;
+            posed = !!next.debugPose;
+            // A station change glides; setting or releasing a pose cuts
+            aim(next, !posed && !wasPosed);
         });
-    }, [aspect, camera, controls, invalidate]);
+        // A swipe: each finger move draws a frame; let go short of the line and it springs back.
+        // A committed one is followed by goTo, whose new shot key glides on from here
+        const stopDrag = onStationDrag((event) => {
+            if (event === "cancel") aim(useRoomStore.getState(), true);
+            invalidate();
+        });
+        return () => {
+            unsubscribe();
+            stopDrag();
+        };
+    }, [aspect, width, height, camera, controls, invalidate]);
 
     // Overview parallax from a fine pointer
     useEffect(() => {
@@ -295,8 +414,42 @@ export function CameraRig() {
 
     useFrame((_, delta) => {
         const r = rig.current;
+        // ?debug=room: a QA pose, exactly (no clamps, no glide, no focal offset)
+        const pose = useRoomStore.getState().debugPose;
+        if (pose) {
+            setClamps(controls, null);
+            void controls.setFocalOffset(0, 0, 0, false);
+            void controls.setLookAt(pose.position[0], pose.position[1], pose.position[2], pose.target[0], pose.target[1], pose.target[2], false);
+            controls.update(0);
+            r.fov = pose.fov;
+            if (camera.fov !== pose.fov) setFov(camera, pose.fov);
+            return;
+        }
         // After an idle gap the first delta can be seconds long; never let it skip the glide
         const dt = Math.min(delta, 1 / 30);
+
+        // A finger dragging toward the next station: the camera goes part of the way with it
+        const state = useRoomStore.getState();
+        const drag = stationDrag;
+        const following = drag.active && drag.to !== null && drag.from === state.station && !state.reducedMotion;
+        if (following && drag.to) {
+            const dragKey = `${shotKey(state)}>${drag.to}`;
+            if (dragKey !== r.dragKey || !r.dragFrom || !r.dragTo) {
+                r.dragKey = dragKey;
+                r.dragFrom = shotFor(state, r.view);
+                r.dragTo = shotFor(previewState(state, drag.to), r.view);
+                setClamps(controls, null);
+            }
+            r.fov = placeBetween(controls, camera, r.dragFrom, r.dragTo, followAmount(drag.progress));
+            r.gliding = false;
+            // Draw the drag at the tier's moving DPR, as a glide does
+            get().performance.regress();
+        } else if (r.dragKey) {
+            r.dragKey = "";
+            r.dragFrom = null;
+            r.dragTo = null;
+        }
+
         let moving = controls.update(dt);
         if (moving && arrived(controls)) {
             // Snap the last millimetres; this frame's render draws the final pose
@@ -313,7 +466,11 @@ export function CameraRig() {
             invalidate();
             // Drop to the tier's moving DPR during station glides (RoomCanvas reads performance.current)
             if (r.gliding) get().performance.regress();
-        } else r.gliding = false;
+        } else {
+            // A glide just reached its station: the arrival buzz, if a dock tap or a swipe asked for one
+            if (r.gliding) cameraArrived();
+            r.gliding = false;
+        }
         if (moving !== r.moving) {
             r.moving = moving;
             setContinuous("camera", moving);

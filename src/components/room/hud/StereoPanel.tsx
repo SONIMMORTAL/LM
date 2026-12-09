@@ -8,6 +8,7 @@ import { ArrowUpRight, Pause, Play, SkipBack, SkipForward, X } from "lucide-reac
 import { withoutUnfeatured } from "@/lib/credits";
 import { tracksFor } from "@/lib/room/catalog";
 import { stereoControls } from "../scene/Stereo";
+import { optimizedUrl } from "../textures/optimized-url";
 import { useRoomStore } from "../store";
 import { BottomSheet } from "./BottomSheet";
 import { CARD_POSITION, useHudLayout } from "./layout";
@@ -96,7 +97,8 @@ function StereoDetails({ compact, onClose }: { compact: boolean; onClose: (() =>
                 className={`flex items-center rounded-[14px] bg-[#141714] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)] ${compact ? "mt-2 gap-2 p-2" : "mt-3 gap-3 p-2.5"}`}
             >
                 <div className={`relative shrink-0 overflow-hidden rounded-md bg-[#26292a] ${compact ? "h-12 w-12" : "h-14 w-14"}`}>
-                    {nowItem && <Image src={nowItem.cover} alt="" fill sizes="56px" className="object-cover" />}
+                    {/* Pre-sized copies (optimizedUrl): next/image serves the originals as they are, up to 2.3 MB */}
+                    {nowItem && <Image src={optimizedUrl(nowItem.cover, 256)} alt="" fill sizes="56px" className="object-cover" />}
                 </div>
                 <div className="min-w-0 flex-1" aria-live="off">
                     <p className={`truncate font-semibold text-[#7ef9ec] ${compact ? "text-[14px]" : "text-[13px]"}`}>{shown?.title ?? "Nothing in the tray"}</p>
@@ -156,7 +158,7 @@ function StereoDetails({ compact, onClose }: { compact: boolean; onClose: (() =>
                                 className="inline-flex items-center gap-1.5 rounded-full border border-[#141714]/15 bg-[#EFECE4] py-1 pl-1 pr-3 text-[11px] font-semibold text-[#141714] transition-colors hover:border-[#141714] hover:bg-white"
                             >
                                 <span className="relative h-6 w-6 overflow-hidden rounded-full">
-                                    <Image src={item.cover} alt="" fill sizes="24px" className="object-cover" />
+                                    <Image src={optimizedUrl(item.cover, 256)} alt="" fill sizes="24px" className="object-cover" />
                                 </span>
                                 {item.title}
                             </button>

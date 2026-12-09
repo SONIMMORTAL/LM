@@ -212,14 +212,14 @@ export function createCanMaterial(tier: QualityTier, map: Texture, orm: Texture,
     return withAtlasCells(material);
 }
 
-/** Caps and actuators: moulded plastic in each can's colour (instance colours) */
+/** Caps and actuators: moulded plastic in each can's colour (vertex colours: SprayCans merges them into one mesh) */
 export function createPlasticMaterial(tier: QualityTier, matcap: Texture): Material {
     if (tier === "low") {
-        const material = new MeshMatcapMaterial({ matcap, color: 0xffffff });
+        const material = new MeshMatcapMaterial({ matcap, color: 0xffffff, vertexColors: true });
         material.name = "can-plastic-matcap";
         return material;
     }
-    const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0, envMapIntensity: 1.2 });
+    const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0, envMapIntensity: 1.2, vertexColors: true });
     material.name = "can-plastic";
     return material;
 }

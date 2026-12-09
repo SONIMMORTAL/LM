@@ -9,6 +9,7 @@ import { trackCredits } from "@/lib/credits";
 import { crateSections, insertLines, newReleaseIndex, tracksFor, type CrateBuy, type CrateItem, type RoomTrack } from "@/lib/room/catalog";
 import { formatPrice, RELEASES } from "@/lib/releases";
 import { pause, playTrack } from "../player-bridge";
+import { optimizedUrl } from "../textures/optimized-url";
 import { selectInspectItem, selectNewReleases, useRoomStore, type InspectSource, type Overlay } from "../store";
 import { BottomSheet } from "./BottomSheet";
 import { CARD_POSITION, useHudLayout } from "./layout";
@@ -133,7 +134,8 @@ function ReleaseDetails({ item, compact, onClose }: DetailsProps) {
                         compact ? "h-[64px] w-[64px]" : "h-[88px] w-[88px]"
                     }`}
                 >
-                    <Image src={item.cover} alt="" fill sizes={compact ? "64px" : "88px"} className="object-cover" />
+                    {/* The pre-sized copy: images aren't resized on the fly (next.config unoptimized), and the originals run to 2.3 MB */}
+                    <Image src={optimizedUrl(item.cover, 256)} alt="" fill sizes={compact ? "64px" : "88px"} className="object-cover" />
                 </div>
                 <div className="min-w-0 flex-1">
                     <p className="font-mono text-[9px] font-bold uppercase tracking-[0.22em] text-[#365332]">

@@ -9,8 +9,9 @@ import { useRoomStore } from "../store";
  *
  *  - "full": desktops and tablets, the bar with its tabs (inline from xl, a strip under it below)
  *  - "phone": portrait phones (narrower than 640 px): a slim bar (back, where you are, bag, a
- *    settings icon) over a row of small station chips that scrolls sideways
- *  - "phone-landscape": anything shorter than 500 px: one row, the chips inline
+ *    settings icon), with the stations in the dock along the bottom (hud/StationDock)
+ *  - "phone-landscape": anything shorter than 500 px: the slim bar, and the dock as a rail
+ *    down the right edge
  */
 export type HudLayout = "full" | "phone" | "phone-landscape";
 
@@ -35,8 +36,8 @@ export function useHudLayout(): HudLayout {
 
 // ── The bar's bottom edge, measured by RoomHud ───────────────────────────────
 
-/** Before the bar has been measured: the phone bar and its chip row */
-const HUD_BOTTOM_GUESS = 100;
+/** Before the bar has been measured: the phone bar (its stations are in the dock at the bottom now) */
+const HUD_BOTTOM_GUESS = 56;
 
 let hudBottom = HUD_BOTTOM_GUESS;
 const hudListeners = new Set<() => void>();
@@ -74,11 +75,35 @@ export const PILL_CLEARANCE = 96;
 /** With no pill (the player hasn't got its list yet), panels keep this much off the bottom edge */
 export const EDGE_CLEARANCE = 12;
 
-/** How far up from the bottom edge a panel's bottom must stay: the pill's band when it's there */
+/** How far up from the bottom edge a panel's bottom must stay: the dock's band on a portrait phone, the edge margin on a sideways one (no pill), else the pill's when it's there */
 export function usePillClearance(): number {
     // The player sends a track id once it has its list, which is when it draws the pill
     const pill = useRoomStore((state) => state.player.trackId !== null);
+    const layout = useHudLayout();
+    if (layout === "phone") return DOCK_CLEARANCE;
+    // Held sideways the dock is a rail down the right edge and the pill is hidden (html.room-docked)
+    if (layout === "phone-landscape") return EDGE_CLEARANCE;
     return pill ? PILL_CLEARANCE : EDGE_CLEARANCE;
+}
+
+// ── The phone dock (hud/StationDock) ─────────────────────────────────────────
+
+/**
+ * Portrait phones: the dock floats DOCK_GAP above the bottom edge (plus the home bar's inset),
+ * DOCK_HEIGHT tall, and takes the pill's place (the player shrinks to the disc at its end).
+ * Sheets stop DOCK_CLEARANCE up (their own calc adds the inset), a little over its top.
+ * On a phone held sideways it's a rail down the right edge, DOCK_RAIL_WIDTH wide.
+ * The dock also writes --room-dock-h (its top, px up from the stage's bottom, inset included)
+ * and --room-rail-w (the rail's width, inset included) on the stage for panels that use CSS.
+ */
+export const DOCK_GAP = 6;
+export const DOCK_HEIGHT = 64;
+export const DOCK_CLEARANCE = DOCK_GAP + DOCK_HEIGHT + 8;
+export const DOCK_RAIL_WIDTH = 58;
+
+/** Whether the dock replaces the station chips and the player pill: phones, upright or sideways */
+export function usesDock(layout: HudLayout): boolean {
+    return layout !== "full";
 }
 
 /**

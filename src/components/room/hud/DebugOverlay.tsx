@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { bakeManifestKey } from "@/lib/room/bake/manifest";
 import { textureBudgetBytes, TIER_BUDGETS } from "@/lib/room/tier";
+import { peekBakedRoom } from "../bake/baked-room";
 import { frameStats, textureMeter } from "../frame-stats";
 import { useRoomStore } from "../store";
 import { textureCache } from "../textures/texture-cache";
@@ -19,6 +21,19 @@ interface Sample {
     gpuMB: number;
     gpuCount: number;
     idleMs: number;
+    /** The baked lighting: mode · manifest · lightmap size · dyn · status (· reason) */
+    bake: string;
+}
+
+/** The debug row for the baked lighting, read when sampled (the loaded room lives outside the store) */
+function bakeRow(): string {
+    const { bake, tier, isPhone } = useRoomStore.getState();
+    const room = peekBakedRoom();
+    const image = room?.state.rest.image as { width?: number } | undefined;
+    const parts = [bake.mode, bakeManifestKey(tier, isPhone), `lm ${image?.width ?? "-"}`, `dyn ${room?.state.dyn ? "on" : "off"}`, bake.status];
+    if (bake.reason) parts.push(bake.reason);
+    if (bake.liveParts.length) parts.push(`live: ${bake.liveParts.join(", ")}`);
+    return parts.join(" · ");
 }
 
 const MB = 1024 * 1024;
@@ -60,6 +75,7 @@ function DebugPanel() {
                 gpuMB: textureMeter.current ? textureMeter.current.bytes / MB : -1,
                 gpuCount: textureMeter.current?.count ?? 0,
                 idleMs: frameStats.lastFrameAt ? now - frameStats.lastFrameAt : 0,
+                bake: bakeRow(),
             });
         }, 250);
         return () => window.clearInterval(id);
@@ -80,6 +96,7 @@ function DebugPanel() {
               ...(sample.gpuMB >= 0
                   ? ([["GPU textures", `${sample.gpuMB.toFixed(1)} / ${textureMB} MB (${sample.gpuCount})`, over(sample.gpuMB, textureMB)]] as Array<[string, string, string]>)
                   : []),
+              ["bake", sample.bake],
               ["last frame", sample.idleMs > 1000 ? `${(sample.idleMs / 1000).toFixed(1)} s ago` : "now"],
           ]
         : [];

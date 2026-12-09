@@ -4,12 +4,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
+    BufferGeometry,
     CanvasTexture,
     Color,
     Euler,
+    Float32BufferAttribute,
     InstancedBufferAttribute,
     InstancedMesh,
     Matrix4,
+    Mesh,
     MeshBasicMaterial,
     MeshStandardMaterial,
     PlaneGeometry,
@@ -18,9 +21,10 @@ import {
     Vector3,
     type Material,
 } from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { SPRAY_CAN, SPRAY_CAN_SPOTS, TABLE_TOP_Y } from "@/lib/room/stations";
 import { actuatorProfile, CAN_CELL_ATTRIBUTE, canBands, canProfile, capProfile, createCanMaterial, createPlasticMaterial, lathe } from "../materials/aerosol";
-import { useRoomStore } from "../store";
+import { selectBaked, useRoomStore } from "../store";
 import { whenInsertFontsReady } from "../textures/insert-canvas";
 import { ATLAS_COLS, ATLAS_ROWS, CAN_COLOURS, drawCanAtlas, drawCanMatcap } from "../textures/spray-labels";
 import { noRaycast } from "./Lights";
@@ -33,8 +37,9 @@ import { noRaycast } from "./Lights";
  * from it, and two of the caps lie beside their cans. Decoration only: nothing to click.
  *
  * One lathe-turned body (materials/aerosol) instanced over every spot, each picking its
- * colourway from one label atlas (textures/spray-labels); caps and actuators are two more
- * instanced meshes in the cans' colours; soft contact shadows one more. Four draw calls.
+ * colourway from one label atlas (textures/spray-labels); caps and actuators are one static
+ * mesh in the cans' colours (vertex colours); soft contact shadows one more (live room only:
+ * the bake has them). Three draw calls, two baked.
  * Mid and High: physical tinplate and lacquered print in the room's environment; Low: a matcap.
  */
 
@@ -97,6 +102,7 @@ export function SprayCans() {
     const gl = useThree((state) => state.gl);
     const scene = useThree((state) => state.scene);
     const invalidate = useThree((state) => state.invalidate);
+    const baked = useRoomStore(selectBaked);
     // Low's 22 sides keep the nine cans near 27k triangles (the overview sees them all)
     const segments = tier === "low" ? 22 : tier === "mid" ? 44 : 60;
     // The label is at most about 150 px tall on screen: 256 px cells (a 1024 × 512 map, with a
@@ -181,23 +187,32 @@ export function SprayCans() {
         const capped = frames.map((frame, i) => ({ frame, i })).filter(({ i }) => CANS[i % CANS.length].cap);
         const open = frames.map((frame, i) => ({ frame, i })).filter(({ i }) => !CANS[i % CANS.length].cap);
 
-        const caps = new InstancedMesh(geometry.cap, materials.plastic, capped.length + LOOSE_CAPS.length);
-        capped.forEach(({ frame, i }, k) => {
-            caps.setMatrixAt(k, frame.clone().multiply(seat(CAP_SEAT)));
-            caps.setColorAt(k, capColor(CANS[i % CANS.length].colour));
-        });
-        LOOSE_CAPS.forEach((loose, k) => {
+        // Caps and actuators share the plastic material and never move: one static mesh, each
+        // piece placed (rigid frames) and coloured in its own vertices, as the instance matrix and
+        // colour did. One draw call for the two
+        const pieces: BufferGeometry[] = [];
+        const place = (source: BufferGeometry, matrix: Matrix4, color: Color) => {
+            const piece = source.clone().applyMatrix4(matrix);
+            const colors = new Float32Array(piece.getAttribute("position").count * 3);
+            for (let v = 0; v < colors.length; v += 3) color.toArray(colors, v);
+            piece.setAttribute("color", new Float32BufferAttribute(colors, 3));
+            pieces.push(piece);
+        };
+        capped.forEach(({ frame, i }) => place(geometry.cap, frame.clone().multiply(seat(CAP_SEAT)), capColor(CANS[i % CANS.length].colour)));
+        LOOSE_CAPS.forEach((loose) => {
             const m = new Matrix4().makeTranslation(...loose.position).multiply(new Matrix4().makeRotationY(loose.yaw));
             if (loose.lying) m.multiply(new Matrix4().makeRotationX(-Math.PI / 2));
-            caps.setMatrixAt(capped.length + k, m);
-            caps.setColorAt(capped.length + k, capColor(loose.colour));
+            place(geometry.cap, m, capColor(loose.colour));
         });
-
-        const actuators = new InstancedMesh(geometry.actuator, materials.plastic, open.length);
-        open.forEach(({ frame, i }, k) => {
-            actuators.setMatrixAt(k, frame.clone().multiply(seat(ACTUATOR_SEAT)).multiply(new Matrix4().makeRotationY(i * 1.3)));
-            actuators.setColorAt(k, actuatorColor(CANS[i % CANS.length].colour));
-        });
+        open.forEach(({ frame, i }) =>
+            place(geometry.actuator, frame.clone().multiply(seat(ACTUATOR_SEAT)).multiply(new Matrix4().makeRotationY(i * 1.3)), actuatorColor(CANS[i % CANS.length].colour))
+        );
+        const plasticGeometry = mergeGeometries(pieces);
+        pieces.forEach((piece) => piece.dispose());
+        if (!plasticGeometry) throw new Error("spray cans: the caps and actuators did not merge");
+        const plastic = new Mesh(plasticGeometry, materials.plastic);
+        plastic.matrixAutoUpdate = false;
+        plastic.raycast = noRaycast;
 
         // Contact shadows: round under a standing can or cap, long under one lying down
         const shadowSpecs: Array<{ x: number; y: number; z: number; yaw: number; sx: number; sz: number }> = [];
@@ -226,18 +241,20 @@ export function SprayCans() {
             shadows.setMatrixAt(k, m);
         });
 
-        for (const mesh of [bodies, caps, actuators, shadows]) {
+        for (const mesh of [bodies, shadows]) {
             mesh.instanceMatrix.needsUpdate = true;
             if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
             mesh.computeBoundingSphere();
             mesh.raycast = noRaycast;
         }
         shadows.renderOrder = -1;
-        return { bodies, caps, actuators, shadows };
+        return { bodies, plastic, shadows };
     }, [geometry, materials]);
     useEffect(
         () => () => {
-            Object.values(meshes).forEach((mesh) => mesh.dispose());
+            meshes.bodies.dispose();
+            meshes.shadows.dispose();
+            meshes.plastic.geometry.dispose();
         },
         [meshes]
     );
@@ -254,10 +271,10 @@ export function SprayCans() {
 
     return (
         <>
-            <primitive object={meshes.shadows} />
+            {/* The baked room has their contact shadows in its lightmap */}
+            {!baked && <primitive object={meshes.shadows} />}
             <primitive object={meshes.bodies} />
-            <primitive object={meshes.caps} />
-            <primitive object={meshes.actuators} />
+            <primitive object={meshes.plastic} />
         </>
     );
 }

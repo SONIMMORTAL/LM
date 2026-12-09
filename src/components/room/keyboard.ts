@@ -14,7 +14,9 @@
  *  - "tower" and "tv": ←/→ turn the DVD tower a face (turnTower; at the TV until a video
  *    plays), Enter plays the case pulled out
  *  - "book" / "mag": ←/→ turn a page; Enter in the magazine opens the reader
- * Esc goes one level up anywhere. Other items are a Tab away in the RoomMap. Every key it
+ * Esc goes one level up anywhere; [ and ] step a station back or on round the ring (the
+ * phone dock's order, lib/room/stations RING_ORDER), from anywhere in the room, putting down
+ * whatever is lifted or open on the way. Other items are a Tab away in the RoomMap. Every key it
  * uses is preventDefault'ed, so the player doesn't also seek. Space, Shift+←/→ and M stay
  * with the player, except that Space on a focused room button presses the button. With focus
  * on <body> (or on a container round the stage, like the <main> a click focuses), the keys are
@@ -71,6 +73,13 @@ export function attachRoomKeyboard({ stage, onBack }: RoomKeyboardOptions): () =
         };
 
         switch (event.key) {
+            case "[":
+            case "]": {
+                // Walk the ring a stop back or on (the zones keep ← and → for themselves)
+                take();
+                state.stepStation(event.key === "[" ? -1 : 1);
+                return;
+            }
             case "Escape": {
                 if (!state.inspectSlug && state.station === "overview") return;
                 take();

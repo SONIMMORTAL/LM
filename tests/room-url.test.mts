@@ -142,9 +142,18 @@ describe('canonicalFallback', () => {
 
 describe('room switches', () => {
     test('?room= and ?quality= are read; nonsense is ignored', () => {
-        assert.deepEqual(parseRoomFlags('?room=1&quality=low&debug=room'), { room: 'on', quality: 'low', debug: 'room' });
-        assert.deepEqual(parseRoomFlags('?room=0'), { room: 'off', quality: null, debug: null });
-        assert.deepEqual(parseRoomFlags('?room=yes&quality=ultra'), { room: null, quality: null, debug: null });
+        assert.deepEqual(parseRoomFlags('?room=1&quality=low&debug=room'), { room: 'on', quality: 'low', debug: 'room', bake: 'on' });
+        assert.deepEqual(parseRoomFlags('?room=0'), { room: 'off', quality: null, debug: null, bake: 'on' });
+        assert.deepEqual(parseRoomFlags('?room=yes&quality=ultra'), { room: null, quality: null, debug: null, bake: 'on' });
+    });
+
+    test('?bake=0 turns the baked lighting off, anything else leaves it on, and deep links keep it', () => {
+        assert.equal(parseRoomFlags('?bake=0').bake, 'off');
+        assert.equal(parseRoomFlags('').bake, 'on');
+        assert.equal(parseRoomFlags('?bake=1').bake, 'on');
+        assert.equal(parseRoomFlags('?bake=off').bake, 'on');
+        assert.equal(serializeRoomUrl({ view: 'book', page: 2 }, '?bake=0'), '?bake=0&view=book&page=2');
+        assert.equal(serializeRoomUrl({ view: null }, '?view=book&bake=0'), '?bake=0');
     });
 
     test('the room is on for everyone unless held back', () => {

@@ -1,7 +1,7 @@
 "use client";
 "use no memo";
 
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import {
     BufferGeometry,
@@ -334,16 +334,31 @@ function releaseShadowTexture(): void {
     }
 }
 
+/** The shared texture on `material` while it's mounted: returns the let-go */
+function holdShadowTexture(material: MeshBasicMaterial): () => void {
+    material.map = acquireShadowTexture();
+    material.needsUpdate = true;
+    return () => {
+        material.map = null;
+        releaseShadowTexture();
+    };
+}
+
 /**
  * The contact shadow's quad: 128 px texture with 24 px of blur margin round an 80 px body.
  * Blended in the opaque pass (render it at DRAW.contact): what it lies under must draw after it
- * to cover it, since it floats over the table and is pulled toward the camera to beat it
+ * to cover it, since it floats over the table and is pulled toward the camera to beat it.
+ *
+ * The shared texture is held from a layout effect (before the first frame draws it), never from
+ * render: a render that doesn't commit (a sibling suspends, React starts over) would take a hold
+ * nobody gives back, and the texture, never disposed, would keep every renderer that drew it
+ * (and its WebGL context) alive, one more each visit to the room
  */
 export function useContactShadow(opacity = 0.55): { geometry: PlaneGeometry; material: MeshBasicMaterial } {
     const parts = useMemo(() => {
         const geometry = new PlaneGeometry(1, 1);
         geometry.rotateX(-Math.PI / 2);
-        const material = new MeshBasicMaterial({ map: acquireShadowTexture(), color: 0x000000, opacity, toneMapped: false });
+        const material = new MeshBasicMaterial({ color: 0x000000, opacity, toneMapped: false });
         blendInOpaquePass(material);
         material.name = "table-contact-shadow";
         material.polygonOffset = true;
@@ -351,14 +366,14 @@ export function useContactShadow(opacity = 0.55): { geometry: PlaneGeometry; mat
         material.polygonOffsetUnits = -2;
         return { geometry, material };
     }, [opacity]);
-    useEffect(
-        () => () => {
+    useLayoutEffect(() => {
+        const release = holdShadowTexture(parts.material);
+        return () => {
             parts.geometry.dispose();
             parts.material.dispose();
-            releaseShadowTexture();
-        },
-        [parts]
-    );
+            release();
+        };
+    }, [parts]);
     return parts;
 }
 

@@ -42,9 +42,10 @@ import { withoutUnfeatured } from "@/lib/credits";
 import { tracksFor, type CrateItem, type RoomTrack } from "@/lib/room/catalog";
 import { damp, settled } from "@/lib/room/crate-math";
 import { ANCHORS, inspectAnchor, type Vec3 } from "@/lib/room/stations";
+import { roomTextureSizes, type RoomTextureSizes } from "@/lib/room/texture-sizes";
 import { TIER_BUDGETS } from "@/lib/room/tier";
 import { pause, playTrack } from "../player-bridge";
-import { playRoomSfx, selectAmbientOn, useRoomStore, type RoomState } from "../store";
+import { playRoomSfx, selectAmbientOn, selectBaked, useRoomStore, type RoomState } from "../store";
 import { createLcd, type LcdDisplay } from "../textures/lcd-canvas";
 import { Hotspot } from "./Hotspot";
 
@@ -449,8 +450,6 @@ function glowTexture(): CanvasTexture {
 
 // ── Print (decal atlas) ───────────────────────────────────────────────────────
 
-/** Pixels per metre of print: about 3× screen density at the stereo station */
-const PPM = 2800;
 const INK = "#2a2c30";
 const INK_LIGHT = "#c9cdd3";
 
@@ -679,13 +678,16 @@ interface DecalAtlas {
     repaint: () => void;
 }
 
-/** All print in one texture: shelf-packed regions, each drawn at PPM */
-function createDecalAtlas(): DecalAtlas {
-    const width = 1024;
+/**
+ * All print in one texture `width` px wide: shelf-packed regions, each drawn at `ppm` pixels per
+ * metre of print (lib/room/texture-sizes: 2800, about 3× screen density at the stereo station,
+ * in a 1024 atlas; half that on Low)
+ */
+function createDecalAtlas({ ppm, width }: RoomTextureSizes["stereoPrint"]): DecalAtlas {
     const padding = 3;
     const specs = decalSpecs();
     const entries = Object.entries(specs)
-        .map(([key, spec]) => ({ key, pw: Math.ceil(spec.w * PPM), ph: Math.ceil(spec.h * PPM) }))
+        .map(([key, spec]) => ({ key, pw: Math.ceil(spec.w * ppm), ph: Math.ceil(spec.h * ppm) }))
         .sort((a, b) => b.ph - a.ph);
     const placed: Array<{ key: string; x: number; y: number; pw: number; ph: number }> = [];
     let x = 0;
@@ -1021,6 +1023,8 @@ function buildShadows(): BufferGeometry {
 
 interface StereoKit {
     root: Group;
+    /** The contact shadow on the cabinet top: the baked room has it in its lightmap (hidden then) */
+    showShadow(visible: boolean): void;
     /** Advance animations; true while something still needs frames */
     update(camera: Camera, delta: number, timeMs: number, state: RoomState): boolean;
     lcdDirty(): void;
@@ -1043,7 +1047,7 @@ const FLIGHT_END = 2.1;
 
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
-function createStereoKit(): StereoKit {
+function createStereoKit(print: RoomTextureSizes["stereoPrint"]): StereoKit {
     const root = new Group();
     root.name = "Stereo";
 
@@ -1058,7 +1062,7 @@ function createStereoKit(): StereoKit {
     const disc = keep(discTexture());
     const glowTex = keep(glowTexture());
     const shadowTex = keep(shadowTexture());
-    const atlas = createDecalAtlas();
+    const atlas = createDecalAtlas(print);
     keep(atlas.texture);
     const lcd: LcdDisplay = createLcd(512, 128);
 
@@ -1108,7 +1112,7 @@ function createStereoKit(): StereoKit {
         root.add(mesh);
         return mesh;
     };
-    add(buildShadows(), shadowMaterial, 1);
+    const shadow = add(buildShadows(), shadowMaterial, 1);
     add(buildSatin(), satin);
     add(buildChrome(), chrome);
     add(buildDecals(atlas), printMaterial, 2);
@@ -1181,6 +1185,7 @@ function createStereoKit(): StereoKit {
     };
 
     const placeTraysAndDiscs = (loaded: number, discInFlight: boolean) => {
+        let shown = discInFlight ? 1 : 0;
         for (let slot = 0; slot < TRAY_X.length; slot += 1) {
             dummy.position.copy(trayFront(slot));
             dummy.quaternion.identity();
@@ -1189,6 +1194,7 @@ function createStereoKit(): StereoKit {
             trays.setMatrixAt(slot, dummy.matrix);
             const show = slot < loaded && !(discInFlight && slot === 0);
             if (show) {
+                shown += 1;
                 dummy.position.y += 0.0016;
                 dummy.position.z += TRAY_WELL_Z;
                 dummy.quaternion.copy(flatQuat);
@@ -1200,6 +1206,8 @@ function createStereoKit(): StereoKit {
         }
         trays.instanceMatrix.needsUpdate = true;
         discs.instanceMatrix.needsUpdate = true;
+        // Every instance hidden (an empty changer, nothing in flight): no draw call for nothing
+        discs.visible = shown > 0;
     };
 
     placeCones(0, 0);
@@ -1223,6 +1231,9 @@ function createStereoKit(): StereoKit {
 
     return {
         root,
+        showShadow(visible) {
+            shadow.visible = visible;
+        },
         update(camera, delta, timeMs, state) {
             const dt = Math.min(delta, 1 / 20);
             const budget = TIER_BUDGETS[state.tier];
@@ -1365,7 +1376,11 @@ const ZONE_CENTRE: Vec3 = [0, 0.62, -3.12];
 const ZONE_SIZE: Vec3 = [2.45, 1.24, 0.62];
 
 export function Stereo() {
-    const [kit] = useState(createStereoKit);
+    // The canvas remounts on a tier change, so the tier read once here is the one it renders at
+    const [kit] = useState(() => {
+        const { tier, isPhone } = useRoomStore.getState();
+        return createStereoKit(roomTextureSizes(tier, isPhone).stereoPrint);
+    });
     const gl = useThree((state) => state.gl);
     const invalidate = useThree((state) => state.invalidate);
     const atStereo = useRoomStore((state) => state.station === "stereo");
@@ -1373,6 +1388,12 @@ export function Stereo() {
     const goTo = useRoomStore((state) => state.goTo);
 
     useEffect(() => () => kit.dispose(), [kit]);
+
+    const baked = useRoomStore(selectBaked);
+    useEffect(() => {
+        kit.showShadow(!baked);
+        invalidate();
+    }, [kit, baked, invalidate]);
 
     useEffect(() => {
         kit.setAnisotropy(Math.min(8, gl.capabilities.getMaxAnisotropy()));

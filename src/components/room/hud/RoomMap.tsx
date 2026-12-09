@@ -4,6 +4,9 @@ import { useState } from "react";
 import { MAGAZINE_CREW } from "@/lib/room/magazine";
 import { LIVE_ZONES, STATION_LABELS, type ZoneId } from "@/lib/room/stations";
 import { selectNewReleases, useRoomStore } from "../store";
+import { POSTER_ART } from "../textures/poster-layout";
+import { openPosterLightbox } from "./PosterLightbox";
+import { wallArtSummary } from "./posterCopy";
 
 const linkClass =
     "block w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] text-[#141714] transition-colors hover:bg-[#141714]/[0.06] focus-visible:bg-[#9EC294]/35 focus-visible:outline-none";
@@ -20,7 +23,8 @@ const heading = "mt-3 px-2.5 font-mono text-[9px] font-bold uppercase tracking-[
  * a button per zone (store.goTo), per new release on the counter display (store.inspect
  * from "shelf"), per crate item (store.inspect), per garment and accessory (store.pickProduct,
  * straight to its card), per video (store.selectVideo, then Play in the panel), and the black
- * book and the magazine (open, or straight into the reader), with the crew in the magazine:
+ * book and the magazine (open, or straight into the reader), the art on the walls (the poster
+ * lightbox, which steps through every piece), with the crew in the magazine:
  * The Crew and each member's feature open the reader at that article. Keyboard and
  * screen-reader visitors reach every play, buy, read and watch through this and the panels;
  * the canvas is aria-hidden.
@@ -137,6 +141,14 @@ export function RoomMap() {
                 <li>
                     <button type="button" onClick={() => useRoomStore.getState().openMagazine({ reader: true })} className={linkClass}>
                         Read {magazine.title} <span className="text-[#61675E]">· the crew&apos;s story</span>
+                    </button>
+                </li>
+            </ul>
+            <h3 className={heading}>On the walls</h3>
+            <ul className="mt-1">
+                <li>
+                    <button type="button" onClick={() => openPosterLightbox(0)} className={linkClass}>
+                        The paste-ups <span className="text-[#61675E]">· {wallArtSummary(POSTER_ART)}</span>
                     </button>
                 </li>
             </ul>

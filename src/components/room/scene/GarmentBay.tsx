@@ -18,9 +18,11 @@ import {
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RACK_BAY, RACK_RAIL, ROOM, cableY } from "@/lib/room/stations";
-import { TIER_BUDGETS, type QualityTier } from "@/lib/room/tier";
+import { roomTextureSizes } from "@/lib/room/texture-sizes";
+import type { QualityTier } from "@/lib/room/tier";
 import type { RackLight } from "../materials/garment-cloth";
 import { createPropMaterial } from "../materials/garment-props";
+import { selectBakedPart, useRoomStore } from "../store";
 import { noRaycast } from "./Lights";
 
 /**
@@ -192,7 +194,7 @@ function withGlow(geometry: BufferGeometry, glow: number): BufferGeometry {
 }
 
 /** The cable (a sagging tube), its standoffs, eyes and turnbuckles, and the LED bar on its brackets */
-function hardwareGeometry(low: boolean): BufferGeometry {
+function hardwareGeometry(low: boolean, withWall: boolean): BufferGeometry {
     const parts: BufferGeometry[] = [];
     const steel: BufferGeometry[] = [];
     const { x, radius, zFrom, zTo } = RACK_RAIL;
@@ -247,7 +249,8 @@ function hardwareGeometry(low: boolean): BufferGeometry {
     // Face +x, the picture's left at the bay's +z end (the left as you face the wall)
     plane.rotateY(Math.PI / 2);
     plane.translate(WALL_X, RACK_BAY.top / 2, middle);
-    parts.push(...steel.map((g) => withGlow(g, 0)), withGlow(diffuser, 1), withGlow(plane, 2));
+    parts.push(...steel.map((g) => withGlow(g, 0)), withGlow(diffuser, 1));
+    if (withWall) parts.push(withGlow(plane, 2));
     const merged = mergeGeometries(parts);
     steel.forEach((g) => g.dispose());
     diffuser.dispose();
@@ -257,6 +260,11 @@ function hardwareGeometry(low: boolean): BufferGeometry {
     return merged;
 }
 
+/** The painted wall plane's world bounds (bake/bounds-check compares them with the glb's rack.bay-wall) */
+export function bayWallBounds(): { min: [number, number, number]; max: [number, number, number] } {
+    return { min: [WALL_X, 0, RACK_BAY.zFrom], max: [WALL_X, RACK_BAY.top, RACK_BAY.zTo] };
+}
+
 export interface GarmentBayProps {
     tier: QualityTier;
     isPhone: boolean;
@@ -264,11 +272,15 @@ export interface GarmentBayProps {
 }
 
 export function GarmentBay({ tier, isPhone, light }: GarmentBayProps) {
+    // The baked room draws the painted wall (rack.bay-wall): no plane, no canvas
+    const bakedWall = useRoomStore(selectBakedPart("rack.bay-wall"));
     // The painted wall's picture, then one geometry for the steel, the bar's diffuser and the wall
     const wall = useMemo(() => {
+        if (bakedWall) return null;
         const metresWide = RACK_BAY.zTo - RACK_BAY.zFrom;
-        // 2048 px across 3.8 m on desktop Mid and High; 1024 on Low and phones (their texture budget is tighter)
-        const width = Math.min(TIER_BUDGETS[tier].maxTextureSize, tier === "low" || isPhone ? 1024 : 2048);
+        // 2048 px across 3.8 m on desktop Mid and High; 1024 on Low desktops and Mid phones (their
+        // texture budget is tighter), 512 on Low phones (lib/room/texture-sizes)
+        const width = roomTextureSizes(tier, isPhone).bayWall;
         const height = Math.round((width * RACK_BAY.top) / metresWide);
         const canvas = document.createElement("canvas");
         canvas.width = width;
@@ -280,11 +292,14 @@ export function GarmentBay({ tier, isPhone, light }: GarmentBayProps) {
         texture.generateMipmaps = true;
         texture.anisotropy = tier === "low" ? 2 : 8;
         return texture;
-    }, [tier, isPhone]);
-    useEffect(() => () => wall.dispose(), [wall]);
+    }, [tier, isPhone, bakedWall]);
+    useEffect(() => () => wall?.dispose(), [wall]);
 
     const steel = useMemo(
-        () => ({ geometry: hardwareGeometry(tier === "low"), material: createPropMaterial({ kind: "hardware", light, color: "#c9ccd0", wall }) }),
+        () => ({
+            geometry: hardwareGeometry(tier === "low", wall !== null),
+            material: createPropMaterial({ kind: "hardware", light, color: "#c9ccd0", wall: wall ?? undefined }),
+        }),
         [tier, light, wall]
     );
     useEffect(

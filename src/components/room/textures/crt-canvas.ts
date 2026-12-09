@@ -1,7 +1,8 @@
 "use client";
 "use no memo";
 
-import { CanvasTexture, LinearFilter, SRGBColorSpace } from "three";
+import { CanvasTexture, LinearFilter, SRGBColorSpace, type Texture } from "three";
+import { sharedResource, swapToCurrent } from "@/lib/room/shared-resource";
 import type { RoomVideo } from "@/lib/room/videos";
 import { bodyFamily, displayFamily } from "./insert-canvas";
 
@@ -13,7 +14,8 @@ import { bodyFamily, displayFamily } from "./insert-canvas";
  *    pulled out of the tower (its own YouTube thumbnail, title and credits), or the blue
  *    input screen when nothing is picked;
  *  - a soft round gradient for the light the screen spills on the floor.
- * Callers own and dispose the textures. Draw after insert-canvas whenInsertFontsReady().
+ * Callers own and dispose the textures, except the decal sheet, which is shared (holdCrtDecals).
+ * Draw after insert-canvas whenInsertFontsReady().
  */
 
 type Ctx = CanvasRenderingContext2D;
@@ -213,11 +215,14 @@ function towerBadge(ctx: Ctx, rect: readonly number[], display: string, body: st
 
 /**
  * Everything small and printed in the TV corner on one 512 × 256 sheet (see DECAL_PX). The
- * badge is the room's own invented "LOAF VISION" brand, not a real maker's.
+ * badge is the room's own invented "LOAF VISION" brand, not a real maker's. Paints the canvas
+ * from scratch (resizing it clears it and resets the context's state).
  */
-export function drawCrtDecals(): CanvasTexture {
-    const [canvas, ctx] = makeCanvas(SHEET.width, SHEET.height);
-    ctx.clearRect(0, 0, SHEET.width, SHEET.height);
+function paintCrtDecals(canvas: HTMLCanvasElement): void {
+    canvas.width = SHEET.width;
+    canvas.height = SHEET.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
     const display = displayFamily();
     const body = bodyFamily();
 
@@ -246,11 +251,48 @@ export function drawCrtDecals(): CanvasTexture {
     ctx.textBaseline = "middle";
     if ("letterSpacing" in ctx) ctx.letterSpacing = `${Math.round(ph * 0.12)}px`;
     ctx.fillText("LOAF WOODWORKS", px + pw / 2, py + ph / 2 + 1);
+}
 
-    const texture = toTexture(canvas);
-    texture.generateMipmaps = true;
-    texture.anisotropy = 4;
-    return texture;
+// The TV's bezel print and the DVD tower's cap badge read the same sheet, so they share one
+// texture (one upload, 0.67 MB with its mips) instead of drawing a copy each. Counted: the last
+// component to let go disposes it, and the next one to ask draws it again.
+const decalSheet = sharedResource(
+    () => {
+        const [canvas] = makeCanvas(SHEET.width, SHEET.height);
+        paintCrtDecals(canvas);
+        const texture = toTexture(canvas);
+        texture.generateMipmaps = true;
+        texture.anisotropy = 4;
+        return { texture, withFonts: false };
+    },
+    (sheet) => sheet.texture.dispose()
+);
+
+/** The shared decal sheet, drawn on first use. Hold it with holdCrtDecals while it's shown */
+export function crtDecalSheet(): CanvasTexture {
+    return decalSheet.peek().texture;
+}
+
+/**
+ * Show the shared sheet on `material` while a component is mounted: call from an effect (so a
+ * remount's cleanup and setup pair up) and return what it returns as the cleanup. If the sheet
+ * the material was made with has been let go since (its last holder unmounted first), the
+ * material moves to the current sheet and the stale one is disposed again, in case a frame
+ * uploaded it in between; `changed` then asks for a frame.
+ */
+export function holdCrtDecals(material: { map: Texture | null }, changed: () => void): () => void {
+    const { value, release } = decalSheet.hold();
+    if (swapToCurrent(material, value.texture)) changed();
+    return release;
+}
+
+/** Paint the shared sheet again with the site's fonts, once (call after whenInsertFontsReady) */
+export function repaintCrtDecalsWithFonts(): void {
+    const sheet = decalSheet.current;
+    if (!sheet || sheet.withFonts) return;
+    sheet.withFonts = true;
+    paintCrtDecals(sheet.texture.image as HTMLCanvasElement);
+    sheet.texture.needsUpdate = true;
 }
 
 // ── The picture ────────────────────────────────────────────────────────────────

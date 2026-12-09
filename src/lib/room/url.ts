@@ -167,6 +167,8 @@ export interface RoomFlags {
     quality: QualityChoice | null;
     /** ?debug=room shows the debug overlay */
     debug: string | null;
+    /** ?bake=0 draws the room with its live lights (no baked lighting); anything else, baked */
+    bake: "on" | "off";
 }
 
 export function parseRoomFlags(search: string): RoomFlags {
@@ -177,6 +179,7 @@ export function parseRoomFlags(search: string): RoomFlags {
         room: room === "1" ? "on" : room === "0" ? "off" : null,
         quality: isQualityChoice(quality) ? quality : null,
         debug: params.get("debug"),
+        bake: params.get("bake") === "0" ? "off" : "on",
     };
 }
 

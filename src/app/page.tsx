@@ -5,9 +5,23 @@ import { absoluteUrl } from "@/lib/site";
 import { LOAF_MUZIK } from "@/lib/crew";
 import { ALBUM_RELEASES } from "@/lib/discography";
 import { LOAF_MUZIK_ID, ORGANIZATION_ID, WEBSITE_ID, crewGraph, jsonLd, websiteNode } from "@/lib/structured-data";
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 
 export const revalidate = 300;
+
+/**
+ * The room only: viewport-fit=cover lets it reach under the notch and the home bar, so
+ * env(safe-area-inset-*) is real here, and the room's top bar, station dock, sheets and toast
+ * pad themselves with it. The inner pages keep the default viewport (insets 0, Safari keeps them
+ * inside the safe area), since their header sides and top padding don't make room for the notch.
+ * The viewport doesn't block zoom (no maximum-scale or user-scalable=no), but the room's stage
+ * takes every touch for itself (touch-action: none), so a pinch on it doesn't zoom the page.
+ */
+export const viewport: Viewport = {
+    width: "device-width",
+    initialScale: 1,
+    viewportFit: "cover",
+};
 
 const TITLE = "Loaf Records | Home of Loaf Muzik";
 const DESCRIPTION =

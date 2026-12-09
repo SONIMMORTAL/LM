@@ -40,7 +40,7 @@ const DESKTOP_SRCSET = "/room/poster/room-desktop-1280.webp 1280w, /room/poster/
 const PHONE_SRCSET = "/room/poster/room-phone-780.webp 780w, /room/poster/room-phone-1170.webp 1170w";
 
 const ALT =
-    "The Loaf Records trap house: the clothing rack and the counter on the left, the stereo and the neon LOAF sign on the back wall, the TV and the DVD tower in the corner, the crate of CDs and tapes on the right, and the coffee table with the black book and Loaf Magazine.";
+    "The Loaf Records trap house: the clothing rack and the counter on the left; on the back wall, the stereo under a flat screen showing the LOAF subway-train piece, between a Malcolm X poster and a Black Panther Party collage; the TV and the DVD tower in the corner, the crate of CDs and tapes on the right, and the coffee table with the black book and Loaf Magazine.";
 
 interface SpotLink {
     label: string;
@@ -81,14 +81,18 @@ const DESKTOP_SPOTS: Spot[] = [
     { id: "crate", label: "Crate", name: "Crate: all the music", href: "/music", x: 92.5, y: 57, side: "left" },
 ];
 
-/** Hotspots on the phone still (the map view from over the shutter); the rest of the room is off its edges */
+/**
+ * Hotspots on the phone still (the phone's overview through the shutter opening); the rest of
+ * the room is off its edges, so those pins sit low, over the couch, where they cover none of
+ * the wall art or the screen
+ */
 const PHONE_SPOTS: Spot[] = [
-    { id: "rack", label: "Clothing rack", name: "Clothing rack: the shop", href: "/shop", x: 0, y: 20, side: "edge-left" },
-    { id: "releases", label: "New releases", name: "New releases on the counter", links: NEW_RELEASES, x: 0, y: 35, side: "edge-left" },
-    { id: "tv", label: "TV & DVDs", name: "TV and DVDs: the videos", href: "/videos", x: 100, y: 20, side: "edge-right" },
-    { id: "crate", label: "Crate", name: "Crate: all the music", href: "/music", x: 100, y: 31, side: "edge-right" },
-    { id: "book", label: "Black book", name: "Black book: the gallery", href: "/gallery", x: 38, y: 46, side: "left" },
-    { id: "mag", label: "Magazine", name: "Magazine: the crew and the bio", href: "/bio", x: 61, y: 46, side: "right" },
+    { id: "rack", label: "Clothing rack", name: "Clothing rack: the shop", href: "/shop", x: 0, y: 67, side: "edge-left" },
+    { id: "releases", label: "New releases", name: "New releases on the counter", links: NEW_RELEASES, x: 0, y: 79, side: "edge-left" },
+    { id: "tv", label: "TV & DVDs", name: "TV and DVDs: the videos", href: "/videos", x: 100, y: 67, side: "edge-right" },
+    { id: "crate", label: "Crate", name: "Crate: all the music", href: "/music", x: 100, y: 74, side: "edge-right" },
+    { id: "book", label: "Black book", name: "Black book: the gallery", href: "/gallery", x: 38, y: 60, side: "left" },
+    { id: "mag", label: "Magazine", name: "Magazine: the crew and the bio", href: "/bio", x: 61.5, y: 60, side: "right" },
 ];
 
 /** The room HUD's chip, less its height and fill */

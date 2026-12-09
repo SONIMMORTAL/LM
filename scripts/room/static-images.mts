@@ -6,7 +6,8 @@
  * It collects every local image path written in the room's sources and the catalogue data,
  * writes /public/room/img/<name>-<width>.webp at the widths below (only where the original is
  * wider), and regenerates src/components/room/textures/static-images.ts, the list the room's
- * optimizedUrl() reads. Merch renders under /room/merch are already sized and are skipped.
+ * optimizedUrl() reads. Merch renders under /room/merch are already sized and are skipped, and
+ * so are the gallery prints the room leaves out (lib/room/blackbook ROOM_EXCLUDED_PRINTS).
  *
  * Run after adding a cover, print, poster or magazine photo:
  *   node --experimental-strip-types scripts/room/static-images.mts
@@ -14,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { ROOM_EXCLUDED_PRINTS } from "../../src/lib/room/blackbook.ts";
 
 const require = createRequire(import.meta.url);
 const sharp = require("sharp");
@@ -22,7 +24,13 @@ const ROOT = process.cwd();
 const PUBLIC = path.join(ROOT, "public");
 const OUT_DIR = path.join(PUBLIC, "room", "img");
 const MANIFEST = path.join(ROOT, "src", "components", "room", "textures", "static-images.ts");
-const WIDTHS = [256, 1024] as const;
+/**
+ * optimizedUrl() takes the smallest copy at least as wide as asked. The room asks for 384 and
+ * 640 a lot (widthFor of a 512 px poster cell is 640; a phone's half-size atlas asks 384), so
+ * without the 640 those got the 1024 copy at two to three times the bytes, and a 1024 px
+ * original (LRL.png, 663 KB) got no copy at all. The global player's artwork uses the 640 too.
+ */
+const WIDTHS = [256, 640, 1024] as const;
 const QUALITY = 80;
 
 const SOURCES = [
@@ -49,6 +57,8 @@ for (const file of files) {
     for (const match of text.matchAll(/["'`](\/[A-Za-z0-9_./ %&()-]+\.(?:jpe?g|png|webp))["'`]/g)) {
         const src = match[1];
         if (src.startsWith("/room/merch/") || src.startsWith("/room/img/")) continue;
+        // Off the walls and out of the book: nothing in the room draws them
+        if (src.startsWith("/gallery/") && ROOM_EXCLUDED_PRINTS.has(path.basename(src, path.extname(src)))) continue;
         if (fs.existsSync(path.join(PUBLIC, decodeURIComponent(src)))) found.add(src);
     }
 }

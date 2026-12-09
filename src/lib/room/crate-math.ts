@@ -187,3 +187,45 @@ export function crateLayout(slugs: ReadonlyArray<string>, copyPitch: number, spa
 export function slotRow(slot: CrateSlot, s: number, gap: number): number {
     return slot.row - gap * flipAmount(slot.item, s);
 }
+
+// ── The box's footprint (the baked room's crate.box guard) ──────────────────
+
+/** The box's outer width across its two lanes (two 156 mm lanes, a 4 mm partition, 5 mm walls) */
+export const CRATE_OUTER_WIDTH = 0.156 * 2 + 0.004 + 0.005 * 2;
+/** The box's wall height, from its base */
+export const CRATE_WALL_HEIGHT = 0.115;
+
+export interface Bounds3 {
+    min: [number, number, number];
+    max: [number, number, number];
+}
+
+/**
+ * The crate box's world-space axis-aligned bounds for a box `outerLength` long: its base centre at
+ * `anchor` (stations ANCHORS.crate), turned `yaw` about y (stations CRATE_YAW). The baked room's
+ * crate.box was exported at one length; the catalog decides the length, so the scene compares
+ * this with the glb part's bounds and draws the live box when they differ by more than 1 mm.
+ */
+export function crateBoxBounds(
+    outerLength: number,
+    anchor: readonly [number, number, number],
+    yaw: number,
+    width = CRATE_OUTER_WIDTH,
+    height = CRATE_WALL_HEIGHT
+): Bounds3 {
+    const c = Math.abs(Math.cos(yaw));
+    const s = Math.abs(Math.sin(yaw));
+    const hx = (c * width) / 2 + (s * outerLength) / 2;
+    const hz = (s * width) / 2 + (c * outerLength) / 2;
+    return {
+        min: [anchor[0] - hx, anchor[1], anchor[2] - hz],
+        max: [anchor[0] + hx, anchor[1] + height, anchor[2] + hz],
+    };
+}
+
+/** The largest difference (metres) between two bounds' corners */
+export function boundsDelta(a: Bounds3, b: { min: readonly number[]; max: readonly number[] }): number {
+    let worst = 0;
+    for (let i = 0; i < 3; i++) worst = Math.max(worst, Math.abs(a.min[i] - b.min[i]), Math.abs(a.max[i] - b.max[i]));
+    return worst;
+}

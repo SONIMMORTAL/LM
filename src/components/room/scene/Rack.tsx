@@ -633,7 +633,10 @@ export function Rack() {
             const tMix = tex.sharpSlot(item.id) >= 0 ? 1 : 0;
 
             if (snap) {
-                if (m.z[i] !== tz || m.yaw[i] !== tyaw) moving = true;
+                // Not an exact compare: the targets come off the camera's pose, which wobbles in
+                // the last float bits from frame to frame, and under reduced motion that alone
+                // kept the rack (and so the whole room) drawing every frame
+                if (Math.abs(m.z[i] - tz) > 1e-6 || Math.abs(m.yaw[i] - tyaw) > 1e-6) moving = true;
                 m.z[i] = tz;
                 m.zV[i] = 0;
                 m.y[i] = ty;

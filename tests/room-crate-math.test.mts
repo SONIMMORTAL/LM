@@ -14,7 +14,13 @@ import {
     stockCount,
     stockOffsets,
     wheelStep,
+    boundsDelta,
+    crateBoxBounds,
+    CRATE_OUTER_WIDTH,
+    CRATE_WALL_HEIGHT,
 } from '../src/lib/room/crate-math.ts';
+import { ANCHORS, CRATE_YAW } from '../src/lib/room/stations.ts';
+import { BAKE_SHARED } from '../src/lib/room/bake/manifest.ts';
 
 describe('lean', () => {
     test('flipped cases fall toward the viewer, the current one stands, the rest lean back', () => {
@@ -108,5 +114,40 @@ describe('browsing', () => {
         }
         assert.ok(settled(value, 5));
         assert.equal(damp(1, 5, 8, 0), 1);
+    });
+});
+
+describe('crate box bounds (the baked room\'s crate.box guard)', () => {
+    const part = BAKE_SHARED.parts.find((p) => p.name === 'crate.box');
+
+    test('the glb has the crate box as its own part', () => {
+        assert.ok(part);
+        assert.equal(part.node, 'room.merged.crate-box');
+    });
+
+    test('the export\'s length matches the glb part within 1 mm', () => {
+        assert.ok(part);
+        // The length the room was exported at (solved from the part's z extent and the yaw)
+        const c = Math.abs(Math.cos(CRATE_YAW));
+        const s = Math.abs(Math.sin(CRATE_YAW));
+        const length = (part.max[2] - part.min[2] - s * CRATE_OUTER_WIDTH) / c;
+        const bounds = crateBoxBounds(length, ANCHORS.crate, CRATE_YAW);
+        assert.ok(boundsDelta(bounds, part) < 0.001, `delta ${boundsDelta(bounds, part)}`);
+        assert.ok(Math.abs(bounds.max[1] - bounds.min[1] - CRATE_WALL_HEIGHT) < 1e-9);
+    });
+
+    test('one more slot (a longer box) differs by more than 1 mm', () => {
+        assert.ok(part);
+        const c = Math.abs(Math.cos(CRATE_YAW));
+        const s = Math.abs(Math.sin(CRATE_YAW));
+        const length = (part.max[2] - part.min[2] - s * CRATE_OUTER_WIDTH) / c;
+        assert.ok(boundsDelta(crateBoxBounds(length + 0.012, ANCHORS.crate, CRATE_YAW), part) > 0.001);
+    });
+
+    test('a turned box\'s footprint grows with its length along both axes', () => {
+        const a = crateBoxBounds(0.4, [0, 0, 0], 0.5);
+        const b = crateBoxBounds(0.5, [0, 0, 0], 0.5);
+        assert.ok(b.max[0] > a.max[0] && b.max[2] > a.max[2]);
+        assert.deepEqual(crateBoxBounds(0.4, [1, 2, 3], 0).min, [1 - CRATE_OUTER_WIDTH / 2, 2, 3 - 0.2]);
     });
 });

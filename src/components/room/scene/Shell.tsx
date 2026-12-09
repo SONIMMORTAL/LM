@@ -1,9 +1,10 @@
 "use client";
 "use no memo";
 
-import { useEffect, useMemo, useRef } from "react";
-import { useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import {
+    Box3,
     BoxGeometry,
     BufferGeometry,
     CanvasTexture,
@@ -14,26 +15,51 @@ import {
     Group,
     Matrix4,
     MeshBasicMaterial,
+    Quaternion,
     MeshStandardMaterial,
     PlaneGeometry,
+    Ray,
     RepeatWrapping,
     SRGBColorSpace,
     Texture,
     Vector3,
     type ColorRepresentation,
     type Material,
+    type Object3D,
+    type Scene,
 } from "three";
-import { ANCHORS, COUNTER, CRATE_YAW, CRT, DVD_TOWER, REGISTER_SIZE, ROOM, type Vec3 } from "@/lib/room/stations";
+import {
+    ANCHORS,
+    COUNTER,
+    COUNTER_TOP_Y,
+    CRATE_YAW,
+    CRT,
+    DVD_TOWER,
+    PHONE_FRAMES,
+    REGISTER_SIZE,
+    ROOM,
+    WALL_SCREEN,
+    ZONE_BOXES,
+    wallScreenBounds,
+    type OrientedBox,
+    type Vec3,
+} from "@/lib/room/stations";
 import { TIER_BUDGETS, type QualityTier } from "@/lib/room/tier";
-import { useRoomStore } from "../store";
+import { BAKE_SHARED, bakeManifest } from "@/lib/room/bake/manifest";
+import { disposeBake, loadBakedRoom, peekBakedRoom, type BakedRoom } from "../bake/baked-room";
+import { bakedCuller } from "../bake/cull";
+import { applyBakeTier, disposeBakeUpgrades, scheduleBakeUpgrades } from "../bake/upgrades";
+import { selectBaked, useRoomStore } from "../store";
 import { brickTexture, concreteTexture, seededRandom, walnutTextures } from "../textures/procedural";
-import { optimizedUrl, widthFor } from "../textures/optimized-url";
+import { optimizedUrl } from "../textures/optimized-url";
+import { POSTER_ATLAS, POSTER_CELLS, POSTER_PLACEMENTS, type PosterPlacement } from "../textures/poster-layout";
 import { textureCache } from "../textures/texture-cache";
+import { openPosterLightbox } from "../hud/PosterLightbox";
 import {
     BULB_COLOR,
-    NEON,
-    NEON_COLOR,
     PENDANT_BULB,
+    SCREEN_LIGHT_AT,
+    SCREEN_STILL_TINT,
     TUBE_COLOR,
     TUBE_FIXTURES,
     TUBE_LENGTH,
@@ -44,14 +70,17 @@ import {
 /**
  * The procedural 9 × 7 × 3.2 m basement shop (lib/room/stations ROOM): poured concrete floor,
  * painted brick under a white tiger-camo wash with a full-strength camo band at dado height,
- * the shutter opening with its rolled drum, exposed joists and pipes, fixture housings,
- * wheat-pasted posters from the site's own art, and the fixed furniture: the stereo cabinet,
- * the couch and rug, the coffee table, the counter, the crate's pallet table and some storage.
+ * the shutter opening with its rolled drum, exposed joists and pipes, fixture housings, the
+ * poster walls (a paste-up of the label's own art, built by scripts/room/posters.mts), and the
+ * fixed furniture: the stereo cabinet, the wall screen's body over it (its glass is
+ * StereoScreen's), the couch and rug, the coffee table, the counter, the crate's pallet table and
+ * some storage.
  *
  * Light is baked into vertex colours from the fixtures in Lights (plus floor contact shadows
  * and corner occlusion), so floor, walls, ceiling, band and posters are MeshBasic on every
  * tier. Furniture and metal are baked MeshBasic on Low and MeshStandard (albedo × occlusion,
- * lit by Lights' real lights and environment) on Mid+. Six draw calls in all, nothing raycasts.
+ * lit by Lights' real lights and environment) on Mid+. Six draw calls in all; only the posters
+ * raycast (a click opens the piece in hud/PosterLightbox).
  */
 
 // ── Geometry kit (also used by the zones and the counter display) ─────────────
@@ -248,13 +277,10 @@ function lightSamples(): LightSample[] {
         }
     }
     samples.push({ position: new Vector3(...PENDANT_BULB), color: BULB_COLOR, intensity: 0.8, radius: 1.15, inside: true });
-    samples.push({
-        position: new Vector3(NEON.centre[0], NEON.centre[1], NEON.centre[2] + 0.25),
-        color: NEON_COLOR,
-        intensity: 0.55,
-        radius: 0.95,
-        inside: true,
-    });
+    // The wall screen over the stereo, at its still's tint: it lights the room in front of it
+    // (the cabinet, the floor) more than the wall round it. Lights adds the picture's changing
+    // colour on top (its glow quads, and High's point light)
+    samples.push({ position: new Vector3(...SCREEN_LIGHT_AT), color: SCREEN_STILL_TINT, intensity: 0.26, radius: 1.2, inside: true });
     // A sodium streetlight somewhere up the block, for the sidewalk and the facade
     samples.push({ position: new Vector3(-2.5, 4.2, 7.5), color: new Color(1, 0.6, 0.3), intensity: 0.5, radius: 3.2, inside: false });
     return samples;
@@ -413,87 +439,24 @@ export const PALETTE = {
 
 // ── Posters ────────────────────────────────────────────────────────────────────
 
-type PosterId =
-    | "crew"
-    | "blackbook"
-    | "bk"
-    | "gig"
-    | "lostCity"
-    | "moreLife"
-    | "commission"
-    | "face"
-    | "outline"
-    | "badge"
-    | "throwup"
-    | "shadow"
-    | "packs";
+/**
+ * The poster walls: a dense paste-up of the label's own art (covers, crew art, the archive,
+ * and the snipes, flyers, stickers and tags drawn for the room), laid out, worn and packed into
+ * one atlas by scripts/room/posters.mts from art/posters.yaml, the rights manifest
+ * (textures/poster-layout). Each placement is one quad of a single mesh, in paint order; the
+ * atlas carries the tears, tape, glue and shadows in its alpha. The build keeps the collage off
+ * the furniture, the arcade cabinet's spot on the back wall and the graffiti wall on the right.
+ * Clicking a piece opens hud/PosterLightbox with its credit.
+ */
 
-interface PosterCell {
-    /** Pixel rect in a 2048² atlas (scaled down on Low) */
-    rect: readonly [number, number, number, number];
-    /** Art from public/, or drawn */
-    src?: string;
-    /** Paper with torn edges (wheat-paste), or a bare decal (paint straight on the wall) */
-    paper: boolean;
-}
+const ATLAS_BASE = POSTER_ATLAS.size;
+/** Off the wall, and each layer a hair nearer the room than the one under it (a ray meets the top one first) */
+const POSTER_INSET = 0.006;
+const POSTER_LAYER_STEP = 0.00001;
 
-const ATLAS_BASE = 2048;
-
-const POSTER_CELLS: Record<PosterId, PosterCell> = {
-    crew: { rect: [0, 0, 1024, 512], src: "/brand/loaf-crew-16x9.jpg", paper: true },
-    blackbook: { rect: [1024, 0, 700, 512], src: "/gallery/blackbook-spread.jpg", paper: true },
-    bk: { rect: [1724, 0, 324, 324], paper: false },
-    gig: { rect: [0, 512, 512, 512], src: "/god-is-good-cover.jpg", paper: true },
-    lostCity: { rect: [512, 512, 512, 512], src: "/LC1.jpg", paper: true },
-    moreLife: { rect: [1024, 512, 512, 512], src: "/more-life-cover-hd.jpg", paper: true },
-    commission: { rect: [1536, 512, 512, 512], src: "/THE COMMISSION.png", paper: true },
-    face: { rect: [0, 1024, 384, 512], src: "/gallery/loaf-face-sketch.jpg", paper: true },
-    outline: { rect: [384, 1024, 384, 512], src: "/gallery/loaf-outline-sketch.jpg", paper: true },
-    badge: { rect: [768, 1024, 512, 512], src: "/LRL.png", paper: false },
-    throwup: { rect: [1280, 1024, 768, 384], paper: false },
-    shadow: { rect: [1280, 1408, 768, 256], paper: false },
-    packs: { rect: [0, 1536, 512, 320], paper: true },
-};
-
-interface PosterPlacement {
-    id: PosterId;
-    /** Which wall (its inward normal), or "counter" for the counter's front */
-    wall: "back" | "left" | "right" | "counter";
-    /** Position along the wall (x on back/counter, z on the sides) and height of the centre */
-    along: number;
-    y: number;
-    /** Width in metres; height follows the cell's aspect */
-    width: number;
-    /** Slight hand-pasted tilt, degrees */
-    tilt: number;
-}
-
-const POSTERS: PosterPlacement[] = [
-    // Back wall: a 2 × 2 wheat-paste run of God Is Good, the face sketch, tags above the stereo
-    { id: "gig", wall: "back", along: 1.72, y: 2.53, width: 0.52, tilt: -1.2 },
-    { id: "gig", wall: "back", along: 2.27, y: 2.52, width: 0.52, tilt: 0.8 },
-    { id: "gig", wall: "back", along: 1.71, y: 1.98, width: 0.52, tilt: 0.6 },
-    { id: "gig", wall: "back", along: 2.28, y: 1.97, width: 0.52, tilt: -0.7 },
-    { id: "face", wall: "back", along: -1.55, y: 1.95, width: 0.42, tilt: 1.5 },
-    { id: "throwup", wall: "back", along: -2.55, y: 2.6, width: 1.3, tilt: -2 },
-    { id: "shadow", wall: "back", along: 3.45, y: 2.7, width: 1.0, tilt: -3 },
-    { id: "bk", wall: "back", along: 3.72, y: 1.95, width: 0.5, tilt: 4 },
-    // Left wall: the crew carrying the letters, high over the rack's whitewashed bay; the badge behind the counter
-    { id: "crew", wall: "left", along: -1.35, y: 2.75, width: 1.78, tilt: 0.4 },
-    { id: "outline", wall: "left", along: -2.95, y: 2.66, width: 0.36, tilt: -1.4 },
-    { id: "badge", wall: "left", along: 0.85, y: 2.05, width: 0.72, tilt: 0 },
-    // Right wall, between the DVD rack and the shelf: the black book and three covers
-    { id: "blackbook", wall: "right", along: -0.85, y: 1.72, width: 0.7, tilt: 1 },
-    { id: "lostCity", wall: "right", along: -0.58, y: 2.46, width: 0.46, tilt: -1.6 },
-    { id: "moreLife", wall: "right", along: -1.12, y: 2.47, width: 0.46, tilt: 1.1 },
-    { id: "commission", wall: "right", along: -1.66, y: 2.45, width: 0.46, tilt: -0.5 },
-    // Taped to the counter front
-    { id: "packs", wall: "counter", along: -3.45, y: 0.62, width: 0.5, tilt: -3 },
-];
-
-function posterMatrix(placement: PosterPlacement): Matrix4 {
+function posterMatrix(placement: PosterPlacement, layer: number): Matrix4 {
     const tilt = new Matrix4().makeRotationZ((placement.tilt * Math.PI) / 180);
-    const inset = 0.006;
+    const inset = POSTER_INSET + layer * POSTER_LAYER_STEP;
     let face: Matrix4;
     switch (placement.wall) {
         case "back":
@@ -515,232 +478,130 @@ function posterMatrix(placement: PosterPlacement): Matrix4 {
 
 function posterGeometry(tier: QualityTier): BufferGeometry {
     const builder = new PartBuilder();
-    for (const placement of POSTERS) {
-        const [x, y, w, h] = POSTER_CELLS[placement.id].rect;
-        const plane = new PlaneGeometry(placement.width, (placement.width * h) / w);
-        // Remap the plane's 0…1 uvs into the cell (v runs bottom-up, the canvas top-down)
+    POSTER_PLACEMENTS.forEach((placement, layer) => {
+        const [x, y, w, h] = POSTER_CELLS[placement.cell];
+        const plane = new PlaneGeometry(placement.w, placement.h);
+        // Remap the plane's 0…1 uvs into the cell (v runs bottom-up, the atlas top-down)
         const uv = plane.getAttribute("uv");
         for (let i = 0; i < uv.count; i++) {
             uv.setXY(i, (x + uv.getX(i) * w) / ATLAS_BASE, 1 - (y + (1 - uv.getY(i)) * h) / ATLAS_BASE);
         }
-        builder.add(plane, posterMatrix(placement), "#ffffff");
-    }
+        builder.add(plane, posterMatrix(placement, layer), "#ffffff");
+    });
     return builder.build((p, n, out) => {
         bakeLight(p, n, out, 1.1);
         if (tier === "low") out.multiplyScalar(1.02);
     });
 }
 
-/** A jagged rectangle: the edge of a wheat-pasted sheet that's been torn and weathered */
-function tornPath(context: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, random: () => number): void {
-    const jag = Math.min(w, h) * 0.018;
-    const step = Math.max(6, Math.min(w, h) / 22);
-    context.beginPath();
-    const edge = (x0: number, y0: number, x1: number, y1: number, first: boolean) => {
-        const length = Math.hypot(x1 - x0, y1 - y0);
-        const count = Math.max(2, Math.round(length / step));
-        for (let i = first ? 0 : 1; i <= count; i++) {
-            const t = i / count;
-            const nx = -(y1 - y0) / length;
-            const ny = (x1 - x0) / length;
-            const d = (random() - 0.35) * jag;
-            const px = x0 + (x1 - x0) * t + nx * d;
-            const py = y0 + (y1 - y0) * t + ny * d;
-            if (i === 0) context.moveTo(px, py);
-            else context.lineTo(px, py);
-        }
+/** Each placement's plane for picking: its centre, facing (into the room) and half size, a little in from the quad's edge (tape and shadow margins) */
+interface PosterFrame {
+    centre: Vector3;
+    normal: Vector3;
+    right: Vector3;
+    up: Vector3;
+    halfW: number;
+    halfH: number;
+}
+
+const POSTER_FRAMES: PosterFrame[] = POSTER_PLACEMENTS.map((placement, layer) => {
+    const matrix = posterMatrix(placement, layer);
+    return {
+        centre: new Vector3().setFromMatrixPosition(matrix),
+        normal: new Vector3(0, 0, 1).transformDirection(matrix),
+        right: new Vector3(1, 0, 0).transformDirection(matrix),
+        up: new Vector3(0, 1, 0).transformDirection(matrix),
+        halfW: (placement.w / 2) * 0.9,
+        halfH: (placement.h / 2) * 0.88,
     };
-    const i = jag * 1.2;
-    edge(x + i, y + i, x + w - i, y + i, true);
-    edge(x + w - i, y + i, x + w - i, y + h - i, false);
-    edge(x + w - i, y + h - i, x + i, y + h - i, false);
-    edge(x + i, y + h - i, x + i, y + i, false);
-    context.closePath();
+});
+
+/** A box a click on the walls has to get past: axis-aligned, or turned (then `toLocal` takes a ray into its frame) */
+interface Occluder {
+    box: Box3;
+    toLocal: Matrix4 | null;
 }
 
-/** Draw `image` to cover the rect (cropping, never stretching) */
-function drawCover(context: CanvasRenderingContext2D, image: CanvasImageSource & { width: number; height: number }, x: number, y: number, w: number, h: number): void {
-    const scale = Math.max(w / image.width, h / image.height);
-    const sw = w / scale;
-    const sh = h / scale;
-    context.drawImage(image, (image.width - sw) / 2, (image.height - sh) / 2, sw, sh, x, y, w, h);
+const box3 = (min: Vec3, max: Vec3) => new Box3(new Vector3(min[0], min[1], min[2]), new Vector3(max[0], max[1], max[2]));
+const occluder = (min: Vec3, max: Vec3): Occluder => ({ box: box3(min, max), toLocal: null });
+const turnedOccluder = ({ centre, half, yaw }: OrientedBox): Occluder => ({
+    box: box3([-half[0], -half[1], -half[2]], [half[0], half[1], half[2]]),
+    toLocal: new Matrix4().makeRotationY(yaw).setPosition(centre[0], centre[1], centre[2]).invert(),
+});
+
+/**
+ * What a click on the walls has to get past: the shell's furniture and the zones' props don't
+ * raycast (noRaycast), so without these a click on the couch would open the poster behind it.
+ * The counter display and the crate are turned toward their cameras, so they get turned boxes
+ * (their axis-aligned zone boxes reach well past them and would hide the posters beside them)
+ */
+const POSTER_OCCLUDERS: Occluder[] = [
+    ...(Object.entries(ZONE_BOXES) as Array<[keyof typeof ZONE_BOXES, (typeof ZONE_BOXES)[keyof typeof ZONE_BOXES]]>)
+        .filter(([zone]) => zone !== "shelf" && zone !== "crate")
+        .map(([, zone]) => occluder(zone.min, zone.max)),
+    ...(PHONE_FRAMES.shelf ? [turnedOccluder(PHONE_FRAMES.shelf)] : [occluder(ZONE_BOXES.shelf.min, ZONE_BOXES.shelf.max)]),
+    // The crate turned to its camera, from its base to over the CDs (its zone box reaches over
+    // the whole pallet top and higher, and would hide the wall seen over its flaps)
+    ...(PHONE_FRAMES.crate ? [turnedOccluder(PHONE_FRAMES.crate)] : [occluder(ZONE_BOXES.crate.min, ZONE_BOXES.crate.max)]),
+    occluder([-1.1, 0, 0.92], [1.1, 0.86, 1.88]), // couch
+    occluder([-0.62, 0, -0.12], [0.62, 0.48, 0.52]), // coffee table
+    occluder([COUNTER.xWall, 0, COUNTER.back - COUNTER.overhang], [COUNTER.xEnd + COUNTER.overhang, COUNTER_TOP_Y, COUNTER.front + COUNTER.overhang]),
+    occluder([COUNTER.returnX - COUNTER.overhang, 0, COUNTER.returnZ], [COUNTER.xEnd + COUNTER.overhang, COUNTER_TOP_Y, COUNTER.back]),
+    occluder([-4.06, 2.02, 1.57], [-2.94, 2.58, 1.63]), // menu board
+    occluder([2.7, 0, -0.12], [4.1, ANCHORS.crate[1], 1.32]), // pallet table
+    occluder([3.13, 0, 2.98], [4.37, 1.9, 3.48]), // wire shelving
+    occluder([-2.5, 0, 2.85], [-1.8, 0.82, 3.45]), // boxes by the shutter
+    occluder([3.7, 0, 1.5], [4.4, 0.82, 2.1]), // boxes by the crate
+];
+
+/** The front wall and facade, while they're drawn (cut away for the phone's look-in pose); made on first use, after the layout constants */
+let frontOccluders: Occluder[] | null = null;
+function getFrontOccluders(): Occluder[] {
+    const z = ROOM.max[2];
+    frontOccluders ??= [
+        occluder([-6, 0, z], [-OPENING_HALF_WIDTH, 4, z + WALL_THICKNESS]),
+        occluder([OPENING_HALF_WIDTH, 0, z], [6, 4, z + WALL_THICKNESS]),
+        occluder([-OPENING_HALF_WIDTH, OPENING_TOP, z], [OPENING_HALF_WIDTH, 4, z + WALL_THICKNESS]),
+    ];
+    return frontOccluders;
 }
 
-/** Wheat paste: paper, the art, then glue sheen, wrinkles and a grimy edge, all clipped to a torn outline */
-function drawPaper(
-    context: CanvasRenderingContext2D,
-    rect: readonly [number, number, number, number],
-    random: () => number,
-    art: ((x: number, y: number, w: number, h: number) => void) | null
-): void {
-    const [x, y, w, h] = rect;
-    context.save();
-    tornPath(context, x, y, w, h, random);
-    context.clip();
-    context.fillStyle = "#ece6d8";
-    context.fillRect(x, y, w, h);
-    const m = Math.min(w, h) * 0.035;
-    art?.(x + m, y + m, w - m * 2, h - m * 2);
-    // Wrinkles: a few long soft diagonals, light on one side and dark on the other
-    context.globalCompositeOperation = "multiply";
-    for (let i = 0; i < 5; i++) {
-        const x0 = x + random() * w;
-        const tilt = (random() - 0.5) * w * 0.6;
-        const gradient = context.createLinearGradient(x0 - 6, 0, x0 + 6, 0);
-        gradient.addColorStop(0, "rgba(255,255,255,0)");
-        gradient.addColorStop(0.5, "rgba(120,110,95,0.18)");
-        gradient.addColorStop(1, "rgba(255,255,255,0)");
-        context.strokeStyle = gradient;
-        context.lineWidth = 3 + random() * 5;
-        context.beginPath();
-        context.moveTo(x0, y);
-        context.lineTo(x0 + tilt, y + h);
-        context.stroke();
+const _toCentre = new Vector3();
+const _onPlane = new Vector3();
+const _blocked = new Vector3();
+const _localRay = new Ray();
+
+/** The placement a ray meets first (the top layer where pieces overlap), or null if furniture is in the way */
+function pickPoster(ray: Ray, frontDrawn: boolean): number | null {
+    let best = -1;
+    let bestDistance = Infinity;
+    // Top layer first: an earlier (lower) layer only wins when it's clearly nearer (another wall)
+    for (let i = POSTER_FRAMES.length - 1; i >= 0; i--) {
+        const frame = POSTER_FRAMES[i];
+        const facing = ray.direction.dot(frame.normal);
+        if (facing > -1e-4) continue;
+        const distance = _toCentre.subVectors(frame.centre, ray.origin).dot(frame.normal) / facing;
+        if (distance <= 0 || distance >= bestDistance - 0.02) continue;
+        _onPlane.copy(ray.direction).multiplyScalar(distance).add(ray.origin).sub(frame.centre);
+        if (Math.abs(_onPlane.dot(frame.right)) > frame.halfW || Math.abs(_onPlane.dot(frame.up)) > frame.halfH) continue;
+        best = i;
+        bestDistance = distance;
     }
-    // Grime creeping in from the edges, heavier at the bottom where the paste ran
-    const vignette = context.createRadialGradient(x + w / 2, y + h * 0.45, Math.min(w, h) * 0.3, x + w / 2, y + h / 2, Math.max(w, h) * 0.75);
-    vignette.addColorStop(0, "rgba(255,255,255,1)");
-    vignette.addColorStop(1, "rgba(150,135,110,1)");
-    context.fillStyle = vignette;
-    context.fillRect(x, y, w, h);
-    context.globalCompositeOperation = "source-over";
-    context.restore();
+    if (best < 0) return null;
+    for (const { box, toLocal } of frontDrawn ? [...POSTER_OCCLUDERS, ...getFrontOccluders()] : POSTER_OCCLUDERS) {
+        // A turned box: test in its own frame (a rigid move keeps distances)
+        const local = toLocal ? _localRay.copy(ray).applyMatrix4(toLocal) : ray;
+        if (local.intersectBox(box, _blocked) && _blocked.distanceTo(local.origin) < bestDistance - 0.03) return null;
+    }
+    return best;
 }
 
-/** Bubble-letter LOAF throw-up: silver fill, heavy black outline, 3D drop and drips */
-function drawThrowUp(context: CanvasRenderingContext2D, rect: readonly [number, number, number, number], random: () => number): void {
-    const [x, y, w, h] = rect;
-    context.save();
-    context.translate(x + w / 2, y + h * 0.5);
-    context.rotate(-0.04);
-    const size = h * 0.7;
-    context.font = `900 ${size}px "Arial Rounded MT Bold", "Arial Black", "Helvetica Neue", Arial, sans-serif`;
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.lineJoin = "round";
-    // 3D drop
-    context.fillStyle = "#151515";
-    context.strokeStyle = "#151515";
-    context.lineWidth = size * 0.26;
-    context.strokeText("LOAF", size * 0.07, size * 0.09);
-    // Outline, then the silver fill with a chrome band
-    context.strokeStyle = "#0d0d0d";
-    context.lineWidth = size * 0.2;
-    context.strokeText("LOAF", 0, 0);
-    const chrome = context.createLinearGradient(0, -size / 2, 0, size / 2);
-    chrome.addColorStop(0, "#f4f4f2");
-    chrome.addColorStop(0.45, "#bfc2c4");
-    chrome.addColorStop(0.55, "#8d9195");
-    chrome.addColorStop(1, "#e2e3e1");
-    context.fillStyle = chrome;
-    context.fillText("LOAF", 0, 0);
-    // Shine marks
-    context.fillStyle = "rgba(255,255,255,0.9)";
-    for (let i = 0; i < 4; i++) {
-        context.beginPath();
-        context.ellipse(-size * 1.05 + i * size * 0.7, -size * 0.18, size * 0.05, size * 0.02, -0.5, 0, Math.PI * 2);
-        context.fill();
-    }
-    // Drips off the bottom
-    context.fillStyle = "#0d0d0d";
-    for (let i = 0; i < 6; i++) {
-        const dx = (random() - 0.5) * w * 0.8;
-        const length = size * (0.12 + random() * 0.3);
-        context.fillRect(dx, size * 0.32, size * 0.025, length);
-        context.beginPath();
-        context.arc(dx + size * 0.0125, size * 0.32 + length, size * 0.022, 0, Math.PI * 2);
-        context.fill();
-    }
-    context.restore();
-}
+/** Pointer travel (px) past which a press is a drag, not a click (as Hotspot) */
+const POSTER_CLICK_SLOP = 8;
 
-/** A marker handstyle: tall slanted letters with a swoosh underline */
-function drawHandstyle(context: CanvasRenderingContext2D, rect: readonly [number, number, number, number], text: string): void {
-    const [x, y, w, h] = rect;
-    context.save();
-    context.translate(x + w / 2, y + h * 0.46);
-    context.transform(1, 0, -0.32, 1, 0, 0);
-    context.font = `italic 800 ${h * 0.5}px "Helvetica Neue", Arial, sans-serif`;
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.lineJoin = "round";
-    context.strokeStyle = "rgba(14,14,14,0.92)";
-    context.lineWidth = h * 0.035;
-    context.strokeText(text, 0, 0);
-    context.fillStyle = "rgba(14,14,14,0.15)";
-    context.fillText(text, 0, 0);
-    context.beginPath();
-    context.moveTo(-w * 0.42, h * 0.3);
-    context.quadraticCurveTo(0, h * 0.42, w * 0.4, h * 0.22);
-    context.lineTo(w * 0.36, h * 0.16);
-    context.moveTo(w * 0.4, h * 0.22);
-    context.lineTo(w * 0.34, h * 0.29);
-    context.lineWidth = h * 0.03;
-    context.stroke();
-    context.restore();
-}
-
-/** A sprayed crown over BK, soft-edged red */
-function drawCrownTag(context: CanvasRenderingContext2D, rect: readonly [number, number, number, number]): void {
-    const [x, y, w, h] = rect;
-    context.save();
-    context.translate(x + w / 2, y + h / 2);
-    context.strokeStyle = "#c5281f";
-    context.fillStyle = "#c5281f";
-    context.shadowColor = "rgba(197,40,31,0.85)";
-    context.shadowBlur = w * 0.03;
-    context.lineJoin = "round";
-    context.lineCap = "round";
-    context.lineWidth = w * 0.045;
-    context.beginPath();
-    context.moveTo(-w * 0.3, -h * 0.05);
-    context.lineTo(-w * 0.32, -h * 0.34);
-    context.lineTo(-w * 0.12, -h * 0.17);
-    context.lineTo(0, -h * 0.4);
-    context.lineTo(w * 0.12, -h * 0.17);
-    context.lineTo(w * 0.32, -h * 0.34);
-    context.lineTo(w * 0.3, -h * 0.05);
-    context.closePath();
-    context.stroke();
-    context.font = `italic 900 ${h * 0.4}px "Arial Black", "Helvetica Neue", Arial, sans-serif`;
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.fillText("BK", 0, h * 0.22);
-    context.restore();
-}
-
-/** A cardboard flap with marker lettering, taped up */
-function drawPacksSign(context: CanvasRenderingContext2D, rect: readonly [number, number, number, number], random: () => number): void {
-    const [x, y, w, h] = rect;
-    context.save();
-    tornPath(context, x, y, w, h, random);
-    context.clip();
-    context.fillStyle = "#b48552";
-    context.fillRect(x, y, w, h);
-    for (let i = 0; i < 40; i++) {
-        context.fillStyle = `rgba(${random() > 0.5 ? "90,60,30" : "220,190,140"},0.12)`;
-        context.fillRect(x, y + random() * h, w, 1 + random() * 2);
-    }
-    context.fillStyle = "#121212";
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.font = `900 ${h * 0.3}px "Arial Black", "Helvetica Neue", Arial, sans-serif`;
-    context.fillText("PACKS", x + w / 2, y + h * 0.38);
-    context.font = `700 ${h * 0.15}px "Helvetica Neue", Arial, sans-serif`;
-    context.fillText("IN STOCK · ASK", x + w / 2, y + h * 0.7);
-    context.restore();
-    // Tape on two corners
-    context.fillStyle = "rgba(226,214,180,0.75)";
-    for (const [cx, cy, a] of [
-        [x + w * 0.08, y + h * 0.08, -0.7],
-        [x + w * 0.92, y + h * 0.08, 0.7],
-    ] as const) {
-        context.save();
-        context.translate(cx, cy);
-        context.rotate(a);
-        context.fillRect(-w * 0.09, -h * 0.05, w * 0.18, h * 0.1);
-        context.restore();
-    }
+/** The pointer cursor goes on the stage, which owns the pointer stream (as Hotspot) */
+function styleStageCursor(stage: HTMLElement | undefined, pointer: boolean): void {
+    if (stage) stage.style.cursor = pointer ? "pointer" : "";
 }
 
 type LoadedImage = HTMLImageElement;
@@ -755,29 +616,6 @@ function loadImage(src: string): Promise<LoadedImage> {
     });
 }
 
-/** Draw every poster cell; images that haven't loaded yet get plain paper */
-function paintPosterAtlas(canvas: HTMLCanvasElement, images: Partial<Record<PosterId, LoadedImage>>): void {
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    const scale = canvas.width / ATLAS_BASE;
-    const random = seededRandom(41);
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.save();
-    context.scale(scale, scale);
-    for (const [id, cell] of Object.entries(POSTER_CELLS) as Array<[PosterId, PosterCell]>) {
-        const image = images[id];
-        if (id === "throwup") drawThrowUp(context, cell.rect, random);
-        else if (id === "shadow") drawHandstyle(context, cell.rect, "SHADOW THE GREAT");
-        else if (id === "bk") drawCrownTag(context, cell.rect);
-        else if (id === "packs") drawPacksSign(context, cell.rect, random);
-        else if (cell.paper) drawPaper(context, cell.rect, random, image ? (x, y, w, h) => drawCover(context, image, x, y, w, h) : null);
-        else if (image) {
-            const [x, y, w, h] = cell.rect;
-            context.drawImage(image, x, y, w, h);
-        }
-    }
-    context.restore();
-}
 
 // ── Wall surface: painted brick with the camo washed over it ───────────────────
 
@@ -812,7 +650,7 @@ const CABINET = { width: 1.1, depth: 0.5, height: ANCHORS.stereoUnit[1] } as con
 
 // ── Building the room ──────────────────────────────────────────────────────────
 
-interface ShellGeometry {
+export interface ShellGeometry {
     concrete: BufferGeometry;
     wall: BufferGeometry;
     camo: BufferGeometry;
@@ -1068,11 +906,44 @@ function addCeiling(matte: PartBuilder, metal: PartBuilder): void {
     const [px, py, pz] = PENDANT_BULB;
     metal.cylinder(0.004, y1 - (py + 0.1), [px, (y1 + py + 0.1) / 2, pz], PALETTE.black, { segments: 5 });
     metal.cylinder(0.018, 0.06, [px, py + 0.085, pz], PALETTE.brass, { segments: 10 });
-    // The neon hangs on a black painted panel so it reads against the white wall
-    matte.span([NEON.centre[0] - NEON.width / 2 - 0.12, NEON.centre[1] - NEON.height / 2 - 0.1, ROOM.min[2]], [NEON.centre[0] + NEON.width / 2 + 0.12, NEON.centre[1] + NEON.height / 2 + 0.08, ROOM.min[2] + 0.015], "#141414");
-    // The neon's standoffs and transformer box
-    for (const dx of [-0.55, 0.55]) metal.cylinder(0.01, 0.05, [NEON.centre[0] + dx, NEON.centre[1], -3.475], PALETTE.steel, { axis: "z", segments: 6 });
-    matte.box([0.16, 0.1, 0.06], [NEON.centre[0] + 0.95, NEON.centre[1] - 0.35, -3.47], PALETTE.black);
+}
+
+/**
+ * The wall screen's body over the stereo (lib/room/stations WALL_SCREEN): a slim black panel
+ * on a flat wall mount, a dark metal bezel standing a few millimetres proud of the glass round
+ * it (a deeper chin at the bottom), and its power cable running down the wall to behind the
+ * cabinet. Baked with the rest of the furniture, so it costs no draw call of its own; the lit
+ * glass is StereoScreen's
+ */
+function addWallScreen(matte: PartBuilder, metal: PartBuilder): void {
+    const { centre, picture, border, standoff, glassZ, lip } = WALL_SCREEN;
+    const { left, right, bottom, top } = wallScreenBounds();
+    const wall = ROOM.min[2];
+    const back = wall + standoff;
+    // The panel itself, its face just behind the glass
+    matte.span([left, bottom, back], [right, top, glassZ - 0.0008], "#0d0d0f");
+    // The thicker electronics housing behind the lower half, and the mount's plate on the wall
+    matte.span([left + 0.1, bottom + 0.06, back - 0.012], [right - 0.1, centre[1] + 0.12, back], "#121214");
+    matte.span([centre[0] - 0.2, centre[1] - 0.16, wall], [centre[0] + 0.2, centre[1] + 0.14, back - 0.012], PALETTE.black);
+    // The bezel: four strips round the glass, proud of it by the lip
+    const glassLeft = centre[0] - picture.width / 2 - border;
+    const glassRight = centre[0] + picture.width / 2 + border;
+    const glassBottom = centre[1] - picture.height / 2 - border;
+    const glassTop = centre[1] + picture.height / 2 + border;
+    const front = glassZ + lip;
+    const face = glassZ - 0.004;
+    const trim = "#232427";
+    metal.span([left, glassTop, face], [right, top, front], trim);
+    metal.span([left, bottom, face], [right, glassBottom, front], trim);
+    metal.span([left, glassBottom, face], [glassLeft, glassTop, front], trim);
+    metal.span([glassRight, glassBottom, face], [right, glassTop, front], trim);
+    // The power cable, in a flat cover strip screwed to the wall: out of the bottom right of the
+    // set, down to behind the cabinet. 2.6 cm wide so it stays one unbroken line at Low's render
+    // size on a phone (a bare 9 mm cable broke into dashes there), and a box is fewer triangles
+    const cableX = centre[0] + 0.42;
+    const cableTop = bottom + 0.02;
+    const cableBottom = ANCHORS.stereoUnit[1] - 0.05;
+    matte.span([cableX - 0.013, cableBottom, wall], [cableX + 0.013, cableTop, wall + 0.011], "#141416");
 }
 
 function addShutter(metal: PartBuilder): void {
@@ -1090,7 +961,8 @@ function addShutter(metal: PartBuilder): void {
     for (let i = 0; i < 3; i++) metal.box([half * 2 - 0.08, 0.035, 0.022], [0, OPENING_TOP + 0.02 + i * 0.045, z1 + 0.06], PALETTE.galvanised);
 }
 
-function buildShell(tier: QualityTier): ShellGeometry {
+/** The live shell's geometry (also built by bake/bounds-check, to compare with the glb's parts) */
+export function buildShell(tier: QualityTier): ShellGeometry {
     const { concrete, wall, front, camo: band } = buildArchitecture();
     const matte = new PartBuilder();
     const metal = new PartBuilder();
@@ -1103,6 +975,7 @@ function buildShell(tier: QualityTier): ShellGeometry {
     addCabinet(matte, metal);
     addStorage(matte, metal);
     addCeiling(matte, metal);
+    addWallScreen(matte, metal);
     const frontMetal = new PartBuilder();
     addShutter(frontMetal);
     const shade = propShade(tier);
@@ -1136,7 +1009,8 @@ interface ShellTextures {
     concrete: Texture;
     wall: CanvasTexture;
     camo: Texture;
-    posters: CanvasTexture;
+    /** The poster atlas: a clear 1 × 1 until the image arrives */
+    posters: Texture;
     /** The brick patch the wall texture is painted from */
     brick: HTMLCanvasElement;
 }
@@ -1149,7 +1023,7 @@ function canvasTexture(size: number): CanvasTexture {
     return texture;
 }
 
-function createTextures(tier: QualityTier, anisotropy: number, isPhone: boolean): ShellTextures {
+function createTextures(tier: QualityTier, anisotropy: number): ShellTextures {
     const budget = TIER_BUDGETS[tier];
     const surface = Math.min(budget.maxTextureSize, tier === "low" ? 512 : 1024);
     const concrete = concreteTexture(surface);
@@ -1168,10 +1042,8 @@ function createTextures(tier: QualityTier, anisotropy: number, isPhone: boolean)
         camoContext.fillRect(0, 0, 4, 4);
     }
 
-    // The pasted posters: 2048² on a desktop, 1024² on Low and phones (a phone's screen shows a
-    // wall of them at a few hundred pixels; 2048 would cost 21 MB of its 128 MB budget)
-    const posters = canvasTexture(Math.min(budget.maxTextureSize, isPhone ? ATLAS_BASE / 2 : ATLAS_BASE));
-    paintPosterAtlas(posters.image as HTMLCanvasElement, {});
+    // The poster atlas, clear until it loads (loadArt swaps the picture in)
+    const posters = canvasTexture(1);
 
     for (const texture of [concrete, wall, camo]) {
         texture.wrapS = texture.wrapT = RepeatWrapping;
@@ -1187,9 +1059,7 @@ function createTextures(tier: QualityTier, anisotropy: number, isPhone: boolean)
 }
 
 /** Swap the placeholders for the real art once it arrives; resolves when everything is in */
-async function loadArt(tier: QualityTier, textures: ShellTextures, isCurrent: () => boolean, onChange: () => void): Promise<void> {
-    const posterCanvas = textures.posters.image as HTMLCanvasElement;
-    const scale = posterCanvas.width / ATLAS_BASE;
+async function loadArt(tier: QualityTier, isPhone: boolean, textures: ShellTextures, isCurrent: () => boolean, onChange: () => void): Promise<void> {
     const camoWidth = tier === "low" ? 640 : 1080;
     const camoJob = loadImage(optimizedUrl("/brand/tiger-camo-tile.webp", camoWidth, 85)).then((image) => {
         if (!isCurrent()) return;
@@ -1204,34 +1074,131 @@ async function loadArt(tier: QualityTier, textures: ShellTextures, isCurrent: ()
         textures.wall.needsUpdate = true;
         onChange();
     });
-    const posterJobs = (Object.entries(POSTER_CELLS) as Array<[PosterId, PosterCell]>)
-        .filter(([, cell]) => cell.src)
-        .map(([id, cell]) =>
-            loadImage(optimizedUrl(cell.src as string, widthFor(Math.max(cell.rect[2], cell.rect[3]) * scale), 80)).then(
-                (image) => [id, image] as const
-            )
-        );
-    const posters = await Promise.allSettled(posterJobs);
-    if (isCurrent()) {
-        const images: Partial<Record<PosterId, LoadedImage>> = {};
-        for (const result of posters) if (result.status === "fulfilled") images[result.value[0]] = result.value[1];
-        paintPosterAtlas(posterCanvas, images);
+    // The poster atlas: one prebuilt image, 2048² on a desktop, 1024² on Low and phones (a
+    // phone's screen shows a wall of them at a few hundred pixels; 2048 would cost 21 MB of its
+    // 128 MB budget). The same layout and cells at either size
+    const size = Math.min(TIER_BUDGETS[tier].maxTextureSize, isPhone ? ATLAS_BASE / 2 : ATLAS_BASE);
+    const atlas = await loadImage(size >= ATLAS_BASE ? POSTER_ATLAS.url2048 : POSTER_ATLAS.url1024)
+        .then((image) => image.decode().then(() => image, () => image))
+        .catch(() => null);
+    if (atlas && isCurrent()) {
+        textures.posters.image = atlas;
+        // A new size needs a fresh GPU texture, not an update of the 1 × 1 placeholder
+        textures.posters.dispose();
         textures.posters.needsUpdate = true;
+        textureCache.touch(KEYS.posters);
         onChange();
     }
     await camoJob.catch(() => undefined);
 }
 
-let shellArt: Promise<void> = Promise.resolve();
+interface ShellArt {
+    promise: Promise<void>;
+    resolve: () => void;
+    done: boolean;
+}
 
-/** Resolves once the shell's downloaded art (camo, posters) is painted in, for the loader */
-export function whenShellArtReady(): Promise<void> {
+function newShellArt(): ShellArt {
+    const art: ShellArt = { promise: Promise.resolve(), resolve: () => {}, done: false };
+    art.promise = new Promise<void>((resolve) => {
+        art.resolve = () => {
+            art.done = true;
+            resolve();
+        };
+    });
+    return art;
+}
+
+let shellArt: ShellArt = newShellArt();
+shellArt.resolve();
+
+/**
+ * The deferred a Shell mount resolves: a new one per canvas generation (the last one is
+ * resolved), or the same one while it is still open. So a baked Shell that falls back to the
+ * live room leaves its deferred to the LiveShell that replaces it, and Readiness waits on that.
+ */
+function startShellArt(): ShellArt {
+    if (shellArt.done) shellArt = newShellArt();
     return shellArt;
+}
+
+/**
+ * Resolves once the shell is ready to show: live, its downloaded art (camo, posters) painted in;
+ * baked, the patched glb in the scene. For the loader (RoomScene Readiness)
+ */
+export function whenShellArtReady(): Promise<void> {
+    return shellArt.promise;
+}
+
+// ── Posters pick and hover, and the front-wall cut-away (both variants) ───────
+
+interface PosterPicking {
+    onClick: (event: ThreeEvent<MouseEvent>) => void;
+    onPointerMove: (event: ThreeEvent<PointerEvent>) => void;
+    onPointerOut: () => void;
+}
+
+/** Click a piece on the walls to see it large, with its credit (hud/PosterLightbox) */
+function usePosterPicking(front: RefObject<Group | null>): PosterPicking {
+    const stage = useThree((state) => state.events.connected) as HTMLElement | undefined;
+    const pointing = useRef(false);
+    const setPointing = (on: boolean) => {
+        if (pointing.current === on) return;
+        pointing.current = on;
+        styleStageCursor(stage, on);
+    };
+    const pickAt = (ray: Ray): number | null => {
+        const room = useRoomStore.getState();
+        if (!room.ready || room.station === "entrance") return null;
+        return pickPoster(ray, front.current?.visible ?? true);
+    };
+    useEffect(
+        () => () => {
+            if (pointing.current) styleStageCursor(stage, false);
+        },
+        [stage]
+    );
+    return {
+        onClick: (event) => {
+            if (event.delta > POSTER_CLICK_SLOP) return;
+            const index = pickAt(event.ray);
+            if (index === null) return;
+            event.stopPropagation();
+            setPointing(false);
+            openPosterLightbox(POSTER_PLACEMENTS[index].art);
+        },
+        onPointerMove: (event) => {
+            if (event.nativeEvent.pointerType !== "mouse") return;
+            setPointing(pickAt(event.ray) !== null);
+        },
+        onPointerOut: () => setPointing(false),
+    };
+}
+
+/**
+ * Cut the front wall away while the camera looks in over it (the phone map pose), so the room
+ * shows like a dollhouse instead of the facade above the shutter
+ */
+function useFrontCutaway(): RefObject<Group | null> {
+    const front = useRef<Group>(null);
+    useFrame(({ camera }) => {
+        if (!front.current) return;
+        front.current.visible = !(camera.position.z > FRONT_Z && camera.position.y > OPENING_TOP - 0.05);
+    });
+    return front;
 }
 
 // ── Component ──────────────────────────────────────────────────────────────────
 
+/**
+ * The room's shell: the baked glb (bake.mode "baked") or today's procedural room ("live": ?bake=0,
+ * or after the bake failed). Either way the same poster picking and front-wall cut-away.
+ */
 export function Shell() {
+    return useRoomStore(selectBaked) ? <BakedShell /> : <LiveShell />;
+}
+
+function LiveShell() {
     const tier = useRoomStore((state) => state.tier);
     const gl = useThree((state) => state.gl);
     const invalidate = useThree((state) => state.invalidate);
@@ -1240,7 +1207,7 @@ export function Shell() {
 
     const anisotropy = Math.min(tier === "low" ? 2 : 8, gl.capabilities.getMaxAnisotropy());
     const isPhone = useRoomStore((state) => state.isPhone);
-    const textures = useMemo(() => createTextures(tier, anisotropy, isPhone), [tier, anisotropy, isPhone]);
+    const textures = useMemo(() => createTextures(tier, anisotropy), [tier, anisotropy]);
     // The table top's walnut: 1024 × 512 with a roughness map on Mid and High, 512 × 256 colour only on Low
     const walnut = useMemo(() => {
         const made = walnutTextures(tier === "low" ? 512 : 1024);
@@ -1276,21 +1243,19 @@ export function Shell() {
 
     useEffect(() => {
         let current = true;
-        shellArt = loadArt(tier, textures, () => current, invalidate).catch(() => undefined);
+        const art = startShellArt();
+        void loadArt(tier, isPhone, textures, () => current, invalidate)
+            .catch(() => undefined)
+            .then(() => art.resolve());
         return () => {
             current = false;
         };
-    }, [tier, textures, invalidate]);
+    }, [tier, isPhone, textures, invalidate]);
 
     useEffect(() => () => Object.values(geometry).forEach((g) => g.dispose()), [geometry]);
 
-    // Cut the front wall away while the camera looks in over it (the phone map pose), so the
-    // room shows like a dollhouse instead of the facade above the shutter
-    const front = useRef<Group>(null);
-    useFrame(({ camera }) => {
-        if (!front.current) return;
-        front.current.visible = !(camera.position.z > FRONT_Z && camera.position.y > OPENING_TOP - 0.05);
-    });
+    const front = useFrontCutaway();
+    const picking = usePosterPicking(front);
     useEffect(
         () => () => {
             Object.values(materials).forEach((m) => m.dispose());
@@ -1311,11 +1276,168 @@ export function Shell() {
             <mesh geometry={geometry.matte} material={materials.matte} raycast={noRaycast} />
             <mesh geometry={geometry.metal} material={materials.metal} raycast={noRaycast} />
             <mesh geometry={geometry.tableTop} material={walnut.material} raycast={noRaycast} />
-            <mesh geometry={geometry.posters} material={materials.posters} raycast={noRaycast} renderOrder={1} />
+            <mesh
+                geometry={geometry.posters}
+                material={materials.posters}
+                renderOrder={1}
+                onClick={picking.onClick}
+                onPointerMove={picking.onPointerMove}
+                onPointerOut={picking.onPointerOut}
+            />
             <group ref={front}>
                 <mesh geometry={geometry.front} material={materials.wall} raycast={noRaycast} />
                 <mesh geometry={geometry.frontMetal} material={materials.metal} raycast={noRaycast} />
             </group>
+        </group>
+    );
+}
+
+// ── The baked shell ────────────────────────────────────────────────────────────
+
+/**
+ * The baked room (bake/baked-room: the glb with its lightmaps), loaded once per visit and kept
+ * across canvas remounts. Its objects are added imperatively to React-owned groups (never as
+ * <primitive>: R3F would reuse a stale instance on a remount) and removed in the cleanup:
+ * gltf.scene and the posters under the shell group, the front wall and the shutter under the
+ * cut-away group. The posters are picked through an invisible hit mesh on the glb's own poster
+ * geometry (the glb never raycasts), with today's handlers.
+ *
+ * On mount: the room for this tier (applyBakeTier: what's held for the tier, the rest from the
+ * glb), status "first-frame", the art deferred resolved (Readiness compiles and lifts the shutter).
+ * After `ready`: the tier's upgrades at idle. Any load error: the live room, for the visit.
+ */
+function BakedShell() {
+    const tier = useRoomStore((state) => state.tier);
+    const isPhone = useRoomStore((state) => state.isPhone);
+    const ready = useRoomStore((state) => state.ready);
+    const liveParts = useRoomStore((state) => state.bake.liveParts);
+    const gl = useThree((state) => state.gl);
+    const get = useThree((state) => state.get);
+    const invalidate = useThree((state) => state.invalidate);
+
+    const group = useRef<Group>(null);
+    const front = useFrontCutaway();
+    const [room, setRoom] = useState<BakedRoom | null>(null);
+    const picking = usePosterPicking(front);
+
+    useEffect(() => {
+        const shell = group.current;
+        const frontGroup = front.current;
+        if (!shell || !frontGroup) return;
+        const art = startShellArt();
+        let alive = true;
+        let added: BakedRoom | null = null;
+        const cached = peekBakedRoom();
+        (cached ? Promise.resolve(cached) : loadBakedRoom())
+            .then((loaded) => {
+                if (!alive || !selectBaked(useRoomStore.getState())) return;
+                applyBakeTier(loaded, bakeManifest(tier, isPhone), gl);
+                // The posters are see-through and double-sided: one pass, not two (their backs face the wall)
+                const posterMaterial = loaded.posters.material as MeshStandardMaterial;
+                posterMaterial.forceSinglePass = true;
+                shell.add(loaded.root, loaded.posters);
+                frontGroup.add(loaded.wallFront, loaded.shutter);
+                added = loaded;
+                const store = useRoomStore.getState();
+                store.setBakeStatus("first-frame");
+                // The crate's flaps and the DVD tower read the room's current textures
+                store.bumpBakeVersion();
+                setRoom(loaded);
+                art.resolve();
+                invalidate();
+            })
+            .catch((error: unknown) => {
+                if (!alive) return;
+                const message = error instanceof Error ? error.message : String(error);
+                useRoomStore.getState().fallBackToLive(`load: ${message}`);
+                disposeBake();
+            });
+        return () => {
+            alive = false;
+            const was = added;
+            if (was) {
+                for (const object of [was.root, was.posters]) if (object.parent === shell) shell.remove(object);
+                for (const object of [was.wallFront, was.shutter]) if (object.parent === frontGroup) frontGroup.remove(object);
+            }
+            // Fallen back to live (a timeout, a failure): the bake is over for this visit
+            if (!selectBaked(useRoomStore.getState())) disposeBake();
+            // The room itself gone (teardown, fallback): its upgrade files go with it. A tier change keeps both
+            window.setTimeout(() => {
+                if (!peekBakedRoom()) disposeBakeUpgrades();
+            }, 0);
+        };
+    }, [tier, isPhone, gl, invalidate, front]);
+
+    // Parts drawn live while baked (the crate box when the catalog changed its length): hide their glb node
+    useEffect(() => {
+        if (!room) return;
+        const hidden: Object3D[] = [];
+        for (const name of liveParts) {
+            const part = BAKE_SHARED.parts.find((candidate) => candidate.name === name);
+            if (!part || BAKE_SHARED.parts.filter((candidate) => candidate.node === part.node).length !== 1) continue;
+            const node = room.nodes.get(part.node);
+            if (!node) continue;
+            node.visible = false;
+            hidden.push(node);
+        }
+        invalidate();
+        return () => hidden.forEach((node) => (node.visible = true));
+    }, [room, liveParts, invalidate]);
+
+    // Skip the glb meshes with no pixel in the frame (bake/cull): out of view by their own box,
+    // and the front wall's inside face while the camera is in front of the facade. Decided in
+    // scene.onBeforeRender, so with the camera of the frame being drawn
+    useEffect(() => {
+        if (!room) return;
+        const { scene } = get();
+        const culler = bakedCuller([room.root, room.posters, room.wallFront, room.shutter], room.wallFront);
+        const previous = scene.onBeforeRender;
+        const onBeforeRender: Scene["onBeforeRender"] = (...args) => {
+            previous.apply(scene, args);
+            culler.update(args[2]);
+        };
+        scene.onBeforeRender = onBeforeRender;
+        invalidate();
+        return () => {
+            if (scene.onBeforeRender === onBeforeRender) scene.onBeforeRender = previous;
+            culler.restore();
+        };
+    }, [room, get, invalidate]);
+
+    // The tier's later textures, at idle once the room is open and the zones are in
+    useEffect(() => {
+        if (!room || !ready) return;
+        const { scene, camera } = get();
+        return scheduleBakeUpgrades({ room, manifest: bakeManifest(tier, isPhone), gl, scene, camera, invalidate, isCancelled: () => false });
+    }, [room, ready, tier, isPhone, gl, get, invalidate]);
+
+    // The hit mesh takes the glb poster node's transform (every parent above it is identity)
+    const hit = useMemo(() => {
+        if (!room) return null;
+        const position = new Vector3();
+        const quaternion = new Quaternion();
+        const scale = new Vector3();
+        room.posters.updateMatrix();
+        room.posters.matrix.decompose(position, quaternion, scale);
+        return { geometry: room.posters.geometry, position, quaternion, scale };
+    }, [room]);
+
+    return (
+        <group name="shell" ref={group}>
+            {hit && (
+                <mesh
+                    geometry={hit.geometry}
+                    position={hit.position}
+                    quaternion={hit.quaternion}
+                    scale={hit.scale}
+                    visible={false}
+                    dispose={null}
+                    onClick={picking.onClick}
+                    onPointerMove={picking.onPointerMove}
+                    onPointerOut={picking.onPointerOut}
+                />
+            )}
+            <group ref={front} />
         </group>
     );
 }

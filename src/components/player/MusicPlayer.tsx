@@ -37,17 +37,22 @@ interface Track {
     duration?: string;
 }
 
-// Album cover mapping — kept in sync with music page
-const getAlbumCover = (albumName: string | null | undefined): string => {
+// Album cover mapping — kept in sync with music page. The art is the pre-sized WebP copy under
+// /room/img (scripts/room/static-images.mts), never the original: /LC1.jpg is 3456 px and
+// 2.3 MB, and it was the 32 px pill's picture on every first visit. 256 px covers the pill, the
+// open player and the list at 3x; 640 is the lock screen's artwork.
+const getAlbumCover = (albumName: string | null | undefined, width: 256 | 640 = 256): string => {
+    let name: string;
     switch (albumName) {
-        case "God Is Good": return "/god-is-good-cover.jpg";
-        case "Loudest Loaf": return "/loudest-loaf-cover.jpg";
-        case "Lost City": return "/LC1.jpg";
-        case "More Life": return "/more-life-cover-hd.jpg";
-        case "Live From The Dungeon": return "/LFTD.jpg";
+        case "God Is Good": name = "god-is-good-cover"; break;
+        case "Loudest Loaf": name = "loudest-loaf-cover"; break;
+        case "Lost City": name = "lc1"; break;
+        case "More Life": name = "more-life-cover-hd"; break;
+        case "Live From The Dungeon": name = "lftd"; break;
         case "The Commission":
-        default: return "/THE COMMISSION.png";
+        default: name = "the-commission";
     }
+    return `/room/img/${name}-${width}.webp`;
 };
 
 // ─── localStorage helpers ───────────────────────────────────────────
@@ -482,7 +487,8 @@ export function MusicPlayer() {
             artist: currentTrack.artist,
             album: currentTrack.album || "Loaf Records",
             artwork: [
-                { src: getAlbumCover(currentTrack.album), sizes: "512x512", type: "image/jpeg" }
+                { src: getAlbumCover(currentTrack.album, 256), sizes: "256x256", type: "image/webp" },
+                { src: getAlbumCover(currentTrack.album, 640), sizes: "640x640", type: "image/webp" }
             ]
         });
 

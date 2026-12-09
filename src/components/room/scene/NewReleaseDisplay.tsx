@@ -28,7 +28,7 @@ import { NEW_RELEASE_DISPLAY, displayFrontZ, type Vec3 } from "@/lib/room/statio
 import type { QualityTier } from "@/lib/room/tier";
 import { COVER_RECT_ATTRIBUTE, createCoverInstancedMaterial } from "../materials/coverInstanced";
 import { FACE_SOURCE_ATTRIBUTE, createNewReleaseFacesMaterial } from "../materials/newreleaseFaces";
-import { newReleaseHoverId, selectNewReleases, useRoomStore, type RoomState } from "../store";
+import { newReleaseHoverId, selectBakedPart, selectNewReleases, useRoomStore, type RoomState } from "../store";
 import type { AtlasRect } from "../textures/cover-atlas";
 import { createNewReleasePrint, type NewReleasePrint } from "../textures/newrelease-print";
 import { Cassette } from "./Cassette";
@@ -510,6 +510,9 @@ export function NewReleaseDisplay() {
     const layout = useMemo(() => layoutDisplay(entries), [entries]);
 
     // ── The stand: one printed canvas, one baked mesh ──────────────────────
+    // With the baked room the glb draws it (newrelease.stand): this mesh stays, invisible, for
+    // the pointer (a ray still meets it), and its print still feeds the stickers and the sheen
+    const bakedStand = useRoomStore(selectBakedPart("newrelease.stand"));
     const stand = useMemo(() => {
         const print = createNewReleasePrint(tier === "low" || isPhone ? 512 : 1024, anisotropy);
         return { print, geometry: buildStand(print, tier), material: createStandMaterial(tier, print) };
@@ -783,8 +786,10 @@ export function NewReleaseDisplay() {
         <>
             <group ref={group} position={D.base} rotation={[0, D.yaw, 0]}>
                 <mesh
+                    name="newrelease-stand"
                     geometry={stand.geometry}
                     material={stand.material}
+                    visible={!bakedStand}
                     onPointerOver={onStandOver}
                     onPointerMove={onStandMove}
                     onClick={onStandClick}

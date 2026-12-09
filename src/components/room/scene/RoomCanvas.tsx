@@ -6,18 +6,12 @@ import { Canvas, useFrame, useThree, type ComputeFunction, type RootState } from
 import { AdaptiveEvents } from "@react-three/drei";
 import { NeutralToneMapping } from "three";
 import { DESKTOP_STATIONS } from "@/lib/room/stations";
-import {
-    parseSavedDpr,
-    SAVED_TIER_KEY,
-    serializeSavedTier,
-    stepDown,
-    TIER_BUDGETS,
-    tierDpr,
-    type QualityTier,
-    type SavedDpr,
-} from "@/lib/room/tier";
+import { parseSavedDpr, SAVED_TIER_KEY, stepDown, TIER_BUDGETS, tierDpr, type QualityTier, type SavedDpr } from "@/lib/room/tier";
 import { textureMeter } from "../frame-stats";
+import { attachBakeRenderer } from "../bake/loaders";
 import { attachTextureMeter } from "../gpu-texture-meter";
+import { useFilmLookActive } from "../materials/postfxSettings";
+import { saveTier } from "../saved-tier";
 import { useRoomStore } from "../store";
 import { RoomScene } from "./RoomScene";
 import { isContinuous } from "./Ticker";
@@ -37,14 +31,6 @@ export interface RoomCanvasProps {
 const DPR_STEP = 0.25;
 /** The lowest DPR Low may fall to before only the 2D offer is left */
 const FLOOR_DPR = 0.75;
-
-function saveTier(renderer: string | null, tier: QualityTier, dpr?: SavedDpr): void {
-    try {
-        localStorage.setItem(SAVED_TIER_KEY, serializeSavedTier(renderer, tier, dpr));
-    } catch {
-        /* private mode */
-    }
-}
 
 function readSavedDpr(renderer: string | null, tier: QualityTier): SavedDpr | null {
     try {
@@ -76,6 +62,8 @@ function setUpCanvas(state: RootState): void {
         textureMeter.current?.detach();
         textureMeter.current = attachTextureMeter(state.gl.getContext() as WebGL2RenderingContext);
     }
+    // The baked room's KTX2 transcoder learns this GPU's formats before the first frame (a no-op when live)
+    attachBakeRenderer(state.gl);
 }
 
 /** A verdict, and whether its frames were drawn at the moving DPR (a camera glide) or the still one */
@@ -277,13 +265,18 @@ export function RoomCanvas({ eventSource, onContextLost, onContextRestored, onLo
     const dpr = regressed ? Math.min(still, moving) : still;
 
     const entrance = DESKTOP_STATIONS.entrance.position;
+    // The film look (PostFX) draws the scene into its own MSAA buffer, so the canvas itself
+    // skips antialiasing then (it would only multisample one full-screen triangle). Switching
+    // the look rebuilds the canvas for the other setting, as a tier change does.
+    const film = useFilmLookActive();
 
     return (
         <Canvas
+            key={film ? "film" : "plain"}
             frameloop="demand"
             dpr={dpr}
             gl={{
-                antialias: budget.antialias,
+                antialias: budget.antialias && !film,
                 powerPreference: "high-performance",
                 stencil: false,
                 alpha: false,

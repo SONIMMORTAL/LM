@@ -827,7 +827,8 @@ export interface CardboardPrint {
     regions: Record<"front" | "plain" | "inside" | "edge", AtlasRect>;
 }
 
-const CARDBOARD_REGIONS: CardboardPrint["regions"] = {
+/** The sheet's parts (also the baked room's crate-box picture: the flaps use the same layout) */
+export const CARDBOARD_REGIONS: CardboardPrint["regions"] = {
     front: [0, 0.5, 0.5, 0.5],
     plain: [0, 0, 0.5, 0.5],
     inside: [0.5, 0.25, 0.5, 0.75],

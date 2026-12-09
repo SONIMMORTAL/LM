@@ -185,7 +185,7 @@ export function TvPlayer() {
                 ref={sectionRef}
                 tabIndex={-1}
                 aria-label={`Now playing: ${video.title}`}
-                className="absolute bottom-28 right-4 z-40 flex max-w-[min(560px,calc(100%-2rem))] items-center gap-3 rounded-2xl border border-white/15 bg-black/70 py-2.5 pl-4 pr-2.5 text-white shadow-[0_18px_44px_rgba(0,0,0,0.55)] outline-none backdrop-blur-md focus-visible:outline-2 focus-visible:outline-[#9EC294] sm:right-6 xl:bottom-6 [@media(max-height:499px)]:bottom-24"
+                className="absolute bottom-28 right-4 z-40 flex max-w-[min(560px,calc(100%-2rem))] items-center gap-3 rounded-2xl border border-white/15 bg-black/70 py-2.5 pl-4 pr-2.5 text-white shadow-[0_18px_44px_rgba(0,0,0,0.55)] outline-none backdrop-blur-md focus-visible:outline-2 focus-visible:outline-[#9EC294] sm:right-6 xl:bottom-6 [@media(max-height:499px)]:bottom-24 [@media(max-height:499px)]:right-[calc(var(--room-rail-w,0px)+0.75rem)]"
             >
                 <div className="min-w-0 flex-1">
                     <p className="truncate font-mono text-[8px] font-bold uppercase tracking-[0.24em] text-[#9EC294]">

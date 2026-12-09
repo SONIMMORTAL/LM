@@ -5,200 +5,247 @@
 export const STATIC_IMAGE_WIDTHS: Readonly<Record<string, readonly number[]>> = {
     "/LC1.jpg": [
         256,
+        640,
         1024
     ],
     "/LC2.jpg": [
         256,
+        640,
         1024
     ],
     "/LFTD.jpg": [
         256,
+        640,
         1024
     ],
-    "/LRL.png": [
-        256
-    ],
     "/MUNCHIES COVER.jpeg": [
-        256
+        256,
+        640
     ],
     "/THE COMMISSION.png": [
         256,
+        640,
         1024
     ],
     "/brand/bio-loaf-muzik.jpg": [
         256,
+        640,
         1024
     ],
     "/brand/dungeon-studio-4k.webp": [
         256,
+        640,
         1024
     ],
     "/brand/loaf-crew-16x9.jpg": [
         256,
+        640,
         1024
     ],
     "/brand/tiger-camo-tile.webp": [
         256,
+        640,
         1024
     ],
     "/darkside-cover.jpg": [
-        256
-    ],
-    "/gallery/areo-clown.jpg": [
         256,
+        640
+    ],
+    "/gallery/abandoned-building.jpg": [
+        256,
+        640,
         1024
     ],
-    "/gallery/blackbook-extra-ketchup.jpg": [
+    "/gallery/blackbook-crown-outlines.jpg": [
         256,
+        640,
         1024
     ],
-    "/gallery/blackbook-graveyard.jpg": [
-        256
+    "/gallery/blackbook-marker-letters.jpg": [
+        256,
+        640,
+        1024
     ],
     "/gallery/blackbook-portrait-piece.jpg": [
         256,
+        640,
+        1024
+    ],
+    "/gallery/blackbook-spray-character.jpg": [
+        256,
+        640,
         1024
     ],
     "/gallery/blackbook-spread.jpg": [
         256,
+        640,
         1024
     ],
-    "/gallery/box-truck-ladder.jpg": [
+    "/gallery/camo-letters-night.jpg": [
         256,
-        1024
-    ],
-    "/gallery/box-truck-portrait.jpg": [
-        256,
-        1024
-    ],
-    "/gallery/box-truck-spider.jpg": [
-        256,
-        1024
-    ],
-    "/gallery/dj-set.jpg": [
-        256,
-        1024
-    ],
-    "/gallery/hallway-record.jpg": [
-        256,
-        1024
+        640
     ],
     "/gallery/loaf-crew-carry.jpg": [
         256,
+        640,
         1024
     ],
     "/gallery/loaf-face-sketch.jpg": [
         256,
+        640,
+        1024
+    ],
+    "/gallery/loaf-muzik-truck-face.jpg": [
+        256,
+        640,
+        1024
+    ],
+    "/gallery/loaf-muzik-truck.jpg": [
+        256,
+        640,
         1024
     ],
     "/gallery/loaf-outline-sketch.jpg": [
         256,
+        640,
         1024
     ],
-    "/gallery/noxer-canvas.jpg": [
-        256,
-        1024
+    "/gallery/rooftop-razor-wire.jpg": [
+        256
     ],
     "/gallery/rooftop-throwies.jpg": [
         256,
+        640,
         1024
     ],
     "/gallery/trailer-dusk.jpg": [
         256,
+        640,
         1024
     ],
     "/gallery/trailer-night.jpg": [
         256,
+        640,
         1024
     ],
     "/god-is-good-audiobook-cover.jpg": [
-        256
+        256,
+        640
     ],
     "/god-is-good-cover.jpg": [
         256,
+        640,
         1024
     ],
     "/knowledge-born.jpg": [
-        256
+        256,
+        640
     ],
     "/lord-knows-cover.jpg": [
-        256
+        256,
+        640
     ],
     "/loudest-loaf-cover.jpg": [
-        256
+        256,
+        640
     ],
     "/more-life-cover-hd.jpg": [
         256,
+        640,
         1024
     ],
     "/room/poster/room-desktop-1920.webp": [
         256,
+        640,
         1024
+    ],
+    "/room/stereo-screen-still.webp": [
+        256
     ],
     "/shop-mockups/commission-box-tee/black-front.webp": [
         256,
+        640,
         1024
     ],
     "/shop-mockups/commission-box-tee/navy-blazer-front.webp": [
         256,
+        640,
         1024
     ],
     "/shop-mockups/commission-box-tee/vintage-black-front.webp": [
         256,
+        640,
         1024
     ],
     "/shop-mockups/commission-box-tee/vintage-white-front.webp": [
         256,
+        640,
         1024
     ],
     "/shop-mockups/commission-box-tee/white-front.webp": [
         256,
+        640,
         1024
     ],
     "/shop-rack/391192180.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391353874.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391356431.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391523559.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391525654.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391526526.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391530590.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391557994.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391559749.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391563208.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391575964.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/391615024.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/401419646.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/401419855.webp": [
-        256
+        256,
+        640
     ],
     "/shop-rack/401420024.webp": [
-        256
+        256,
+        640
     ]
 };
 

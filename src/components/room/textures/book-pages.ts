@@ -5,6 +5,7 @@ import { CanvasTexture, SRGBColorSpace } from "three";
 import { marker } from "@/components/gallery/materials";
 import type { GalleryPrint } from "@/components/gallery/prints";
 import { isLandscape, spreadPages, type BlackBook, type BookPage } from "@/lib/room/blackbook";
+import { pageFormat, type PageFormat } from "@/lib/room/texture-sizes";
 import { loadImage } from "./cover-atlas";
 import { bodyFamily, whenInsertFontsReady } from "./insert-canvas";
 import { optimizedUrl, type OptimizedWidth } from "./optimized-url";
@@ -23,25 +24,8 @@ import { seededRandom } from "./procedural";
 
 export type Ctx = CanvasRenderingContext2D;
 
-export interface PageFormat {
-    /** One page, px */
-    pageW: number;
-    pageH: number;
-    /** The page-edge strip under the pages, px */
-    edge: number;
-    /** The whole canvas: two pages wide, the pages plus the strip high */
-    width: number;
-    height: number;
-    /** v where the pages start (the strip lies below it) */
-    vFrom: number;
-}
-
-/** A spread canvas for pages `pageW` px wide whose width / height is `aspect` */
-export function pageFormat(pageW: number, aspect: number): PageFormat {
-    const pageH = Math.round(pageW / aspect);
-    const edge = Math.max(8, Math.round(pageW / 32));
-    return { pageW, pageH, edge, width: pageW * 2, height: pageH + edge, vFrom: edge / (pageH + edge) };
-}
+// The spread canvas's dimensions live with the room's other texture sizes (pure, for the tests)
+export { pageFormat, type PageFormat };
 
 export function makeCanvas(width: number, height: number): [HTMLCanvasElement, Ctx] {
     const canvas = document.createElement("canvas");

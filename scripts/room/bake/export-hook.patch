@@ -1,0 +1,327 @@
+diff -ruN a/src/components/room/scene/AccessoryWall.tsx b/src/components/room/scene/AccessoryWall.tsx
+--- a/src/components/room/scene/AccessoryWall.tsx	2026-12-08 18:54:09
++++ b/src/components/room/scene/AccessoryWall.tsx	2026-12-08 18:54:09
+@@ -125,7 +125,7 @@
+ const BOARD_WHITE_UV: readonly [number, number] = [0.5, WHITE_ROWS / 2 / BOARD_TEXTURE_ROWS];
+ 
+ /** The pegboard: dark painted hardboard with its hole grid, washed warm from the LED at the top and pooled over each slot */
+-function boardTexture(slots: ReadonlyArray<{ x: number; y: number }>): CanvasTexture {
++function boardTexture(slots: ReadonlyArray<{ x: number; y: number }>, lit = true): CanvasTexture {
+     const { xFrom, xTo, bottom, top } = ACCESSORY_WALL;
+     const width = BOARD_PX;
+     const height = BOARD_ROWS;
+@@ -142,7 +142,7 @@
+     wash.addColorStop(0.35, "rgba(255, 200, 140, 0.12)");
+     wash.addColorStop(1, "rgba(0, 0, 0, 0.25)");
+     ctx.fillStyle = wash;
+-    ctx.fillRect(0, 0, width, height);
++    if (lit) ctx.fillRect(0, 0, width, height);
+     // A pool of light behind each piece
+     const toPx = (x: number, y: number): [number, number] => [((x - xFrom) / (xTo - xFrom)) * width, ((top - y) / (top - bottom)) * height];
+     for (const slot of slots) {
+@@ -151,7 +151,7 @@
+         pool.addColorStop(0, "rgba(255, 226, 180, 0.32)");
+         pool.addColorStop(1, "rgba(255, 226, 180, 0)");
+         ctx.fillStyle = pool;
+-        ctx.fillRect(0, 0, width, height);
++        if (lit) ctx.fillRect(0, 0, width, height);
+     }
+     // The hole grid: 1 inch pitch, each hole a dark dot with a light lower lip
+     const pitch = (0.0254 / (xTo - xFrom)) * width;
+@@ -245,6 +245,8 @@
+     const decor = useMemo(() => {
+         const slotPoints = slots.flatMap(({ slot }) => (slot ? [{ x: slot.position[0], y: slot.position[1] }] : []));
+         const boardMap = boardTexture(slotPoints);
++        // EXPORT HOOK: the board with no painted light
++        boardMap.userData.unlit = boardTexture(slotPoints, false).image;
+         // The board and its LED strips are one mesh: the strips read the board texture's white
+         // corner and are brightened by their vertex colour, past white (not tone mapped)
+         const parts: BufferGeometry[] = [];
+diff -ruN a/src/components/room/scene/GarmentBay.tsx b/src/components/room/scene/GarmentBay.tsx
+--- a/src/components/room/scene/GarmentBay.tsx	2026-12-08 18:54:09
++++ b/src/components/room/scene/GarmentBay.tsx	2026-12-08 18:54:09
+@@ -54,7 +54,7 @@
+  * light (the LED bar's wash at the top, a gentle fall toward the floor and the ends) and a
+  * rough roller edge on three sides
+  */
+-function paintBay(canvas: HTMLCanvasElement): void {
++function paintBay(canvas: HTMLCanvasElement, lit = true): void {
+     const ctx = canvas.getContext("2d");
+     if (!ctx) return;
+     const width = canvas.width;
+@@ -106,6 +106,7 @@
+     }
+ 
+     // The light: multiply a fall-off over the paint, then the bar's wash on top
++    if (lit) {
+     ctx.globalCompositeOperation = "multiply";
+     const vertical = ctx.createLinearGradient(0, 0, 0, height);
+     const at = (y: number) => 1 - y / metresHigh;
+@@ -146,6 +147,7 @@
+     floor.addColorStop(1, "rgba(40, 34, 28, 0.32)");
+     ctx.fillStyle = floor;
+     ctx.fillRect(0, height - 0.18 * py, width, 0.18 * py);
++    } // EXPORT HOOK: end of the painted light
+ 
+     // The roller's edge: the paint thins out unevenly over the last few centimetres (top and ends)
+     ctx.globalCompositeOperation = "destination-out";
+@@ -275,6 +277,12 @@
+         canvas.height = height;
+         paintBay(canvas);
+         const texture = new CanvasTexture(canvas);
++        // EXPORT HOOK: the same paint with no light in it
++        const unlit = document.createElement("canvas");
++        unlit.width = width;
++        unlit.height = height;
++        paintBay(unlit, false);
++        texture.userData.unlit = unlit;
+         texture.colorSpace = SRGBColorSpace;
+         texture.minFilter = LinearMipmapLinearFilter;
+         texture.generateMipmaps = true;
+diff -ruN a/src/components/room/scene/RoomScene.tsx b/src/components/room/scene/RoomScene.tsx
+--- a/src/components/room/scene/RoomScene.tsx	2026-12-08 18:54:09
++++ b/src/components/room/scene/RoomScene.tsx	2026-12-08 18:54:09
+@@ -3,6 +3,9 @@
+ 
+ import { Suspense, lazy, useEffect } from "react";
+ import { useThree } from "@react-three/fiber";
++import * as THREE_NS from "three";
++import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
++import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+ import { mountHeroKeepers } from "../materials/heroMaterials";
+ import { useRoomStore } from "../store";
+ import { CameraRig } from "./CameraRig";
+@@ -80,6 +83,15 @@
+     return null;
+ }
+ 
++/** EXPORT HOOK (scratch copy only): the R3F state, three and the exporter for scripts/room/bake/export-room.mjs */
++function ExportHook() {
++    const get = useThree((state) => state.get);
++    useEffect(() => {
++        (window as unknown as Record<string, unknown>).__roomExport = { get, THREE: THREE_NS, GLTFExporter, mergeGeometries, store: useRoomStore };
++    }, [get]);
++    return null;
++}
++
+ /** The lifted item's shader programs, warmed by Readiness's compile and held for the visit */
+ function HeroKeepers() {
+     const gl = useThree((state) => state.gl);
+@@ -100,26 +112,27 @@
+     return (
+         <>
+             <color attach="background" args={[BACKGROUND]} />
++            <ExportHook />
+             <CameraRig />
+             <Ticker />
+-            <Lights />
++            <group name="lights"><Lights /></group>
+             <Shell />
+-            <Crate />
+-            <NewReleaseDisplay />
+-            <Stereo />
+-            <StereoScreen />
++            <group name="crate"><Crate /></group>
++            <group name="new-release-display"><NewReleaseDisplay /></group>
++            <group name="stereo"><Stereo /></group>
++            <group name="wall-screen-glass"><StereoScreen /></group>
+             {zones && (
+                 <Suspense fallback={null}>
+                     <WarmZone>
+-                        <RackZone />
++                        <group name="zone-rack"><RackZone /></group>
+                     </WarmZone>
+                 </Suspense>
+             )}
+-            <TableProps load={zones} />
++            <group name="table-props"><TableProps load={zones} /></group>
+             {zones && (
+                 <Suspense fallback={null}>
+                     <WarmZone>
+-                        <TvZone />
++                        <group name="zone-tv"><TvZone /></group>
+                     </WarmZone>
+                 </Suspense>
+             )}
+diff -ruN a/src/components/room/scene/Shell.tsx b/src/components/room/scene/Shell.tsx
+--- a/src/components/room/scene/Shell.tsx	2026-12-08 18:54:09
++++ b/src/components/room/scene/Shell.tsx	2026-12-08 18:54:09
+@@ -91,8 +91,18 @@
+     private normals: number[] = [];
+     private uvs: number[] = [];
+     private colors: number[] = [];
++    /** EXPORT HOOK: the same colours with no light multiplied in */
++    private albedo: number[] = [];
++    /** EXPORT HOOK: named vertex ranges, in order */
++    private tags: Array<{ name: string; start: number }> = [];
+     private readonly color = new Color();
+ 
++    /** EXPORT HOOK: what is added from here on belongs to `name` */
++    tag(name: string): this {
++        this.tags.push({ name, start: this.positions.length / 3 });
++        return this;
++    }
++
+     /**
+      * Any geometry: transformed by `matrix`, coloured `color` (times its own vertex colours, if
+      * it has them, so built geometries keep their bake), uvs scaled by `uvScale`
+@@ -105,7 +115,15 @@
+         const uv = source.getAttribute("uv");
+         const vertexColor = source.getAttribute("color");
+         this.color.set(color);
++        // EXPORT HOOK: a built geometry brings its own albedo track and tags
++        const sourceAlbedo = (geometry.userData?.albedo ?? null) as Float32Array | null;
++        const sourceParts = (geometry.userData?.parts ?? null) as Array<{ name: string; start: number }> | null;
++        const base = this.positions.length / 3;
++        if (sourceParts) for (const part of sourceParts) this.tags.push({ name: part.name, start: base + part.start });
+         for (let i = 0; i < position.count; i++) {
++            if (sourceAlbedo) this.albedo.push(this.color.r * sourceAlbedo[i * 3], this.color.g * sourceAlbedo[i * 3 + 1], this.color.b * sourceAlbedo[i * 3 + 2]);
++            else if (vertexColor) this.albedo.push(this.color.r * vertexColor.getX(i), this.color.g * vertexColor.getY(i), this.color.b * vertexColor.getZ(i));
++            else this.albedo.push(this.color.r, this.color.g, this.color.b);
+             this.positions.push(position.getX(i), position.getY(i), position.getZ(i));
+             if (normal) this.normals.push(normal.getX(i), normal.getY(i), normal.getZ(i));
+             else this.normals.push(0, 1, 0);
+@@ -200,6 +218,7 @@
+                     const [u, v] = uvAt(p);
+                     this.uvs.push(u, v);
+                     this.colors.push(this.color.r, this.color.g, this.color.b);
++                    this.albedo.push(this.color.r, this.color.g, this.color.b);
+                 }
+             }
+         }
+@@ -233,6 +252,12 @@
+         geometry.setAttribute("color", new Float32BufferAttribute(colors, 3));
+         geometry.computeBoundingSphere();
+         geometry.computeBoundingBox();
++        // EXPORT HOOK
++        geometry.userData.albedo = Float32Array.from(this.albedo);
++        const total = this.positions.length / 3;
++        geometry.userData.parts = this.tags
++            .map((tag, i) => ({ name: tag.name, start: tag.start, count: (i + 1 < this.tags.length ? this.tags[i + 1].start : total) - tag.start }))
++            .filter((part) => part.count > 0);
+         return geometry;
+     }
+ }
+@@ -669,9 +694,12 @@
+     // Floor inside and the sidewalk out front, then the ceiling
+     const floor = new PartBuilder();
+     const floorUv = (p: Vector3): [number, number] => [p.x / CONCRETE_TILE, -p.z / CONCRETE_TILE];
++    floor.tag("floor");
+     floor.grid(new Vector3(x0, 0, z1), X, negZ, x1 - x0, z1 - z0, 0.2, "#e4e0d8", floorUv);
++    floor.tag("sidewalk");
+     floor.grid(new Vector3(-6, 0, 8), X, negZ, 12, 8 - z1, 0.4, "#9c9890", floorUv);
+     const ceiling = new PartBuilder();
++    ceiling.tag("ceiling");
+     ceiling.grid(new Vector3(x0, y1, z0), X, Z, x1 - x0, z1 - z0, 0.3, "#3d3c39", (p) => [p.x / 2.5, p.z / 2.5]);
+     const concrete = mergeBuilt([floor.build(floorShade), ceiling.build(wallShade)]);
+ 
+@@ -718,9 +746,16 @@
+         }
+     };
+ 
++    walls.tag("wall-back");
++    band.tag("band-back");
+     insideWall(new Vector3(x0, 0, z0), X, x1 - x0, (p) => p.x); // back, facing +z
++    walls.tag("wall-left");
++    band.tag("band-left");
+     insideWall(new Vector3(x0, 0, z1), negZ, z1 - z0, (p) => -p.z); // left, facing +x
++    walls.tag("wall-right");
++    band.tag("band-right");
+     insideWall(new Vector3(x1, 0, z0), Z, z1 - z0, (p) => p.z); // right, facing −x
++    front.tag("wall-front-inside");
+     insideWall(new Vector3(x1, 0, z1), negX, x1 - x0, (p) => -p.x, {
+         from: x1 - OPENING_HALF_WIDTH,
+         to: x1 + OPENING_HALF_WIDTH,
+@@ -728,12 +763,14 @@
+     }); // front, facing −z, with the shutter opening
+ 
+     // The street face and the opening's reveals, painted a dirtier tone
++    front.tag("facade");
+     const facade = "#7d746c";
+     const outerZ = z1 + WALL_THICKNESS;
+     const facadeUv = wallUv((p) => p.x);
+     front.grid(new Vector3(-6, 0, outerZ), X, Y, 6 - OPENING_HALF_WIDTH, 4, 0.5, facade, facadeUv);
+     front.grid(new Vector3(OPENING_HALF_WIDTH, 0, outerZ), X, Y, 6 - OPENING_HALF_WIDTH, 4, 0.5, facade, facadeUv);
+     front.grid(new Vector3(-OPENING_HALF_WIDTH, OPENING_TOP, outerZ), X, Y, OPENING_HALF_WIDTH * 2, 4 - OPENING_TOP, 0.5, facade, facadeUv);
++    front.tag("opening-reveals");
+     const revealUv = wallUv((p) => p.z);
+     front.grid(new Vector3(-OPENING_HALF_WIDTH, 0, outerZ), negZ, Y, WALL_THICKNESS, OPENING_TOP, 0.25, facade, revealUv); // left reveal faces +x
+     front.grid(new Vector3(OPENING_HALF_WIDTH, 0, z1), Z, Y, WALL_THICKNESS, OPENING_TOP, 0.25, facade, revealUv); // right reveal faces −x
+@@ -795,6 +832,7 @@
+     matte.span([tx - 0.54, 0.11, tz - 0.25], [tx + 0.54, 0.13, tz + 0.25], PALETTE.walnut);
+     for (const x of [-0.54, 0.54]) for (const z of [-0.25, 0.25]) metal.cylinder(0.012, top - 0.04, [tx + x, (top - 0.04) / 2, tz + z], PALETTE.black, { segments: 6 });
+     // The rug under the table and the couch's front legs
++    matte.tag("rug");
+     matte.span([-1.3, 0, -0.45], [1.3, 0.008, 1.45], PALETTE.rug);
+     matte.span([-1.15, 0.008, -0.3], [1.15, 0.009, 1.3], PALETTE.rugInner);
+ }
+@@ -960,15 +998,25 @@
+     const metal = new PartBuilder();
+     const camo = new PartBuilder();
+     const tableTop = new PartBuilder();
++    const tagAll = (name: string) => [matte, metal, camo, tableTop].forEach((b) => b.tag(name));
++    tagAll("pallet-table");
+     addPalletTable(matte);
++    tagAll("couch");
+     addCouch(matte, camo, metal);
++    tagAll("coffee-table");
+     addTable(matte, metal, tableTop);
++    tagAll("counter");
+     addCounter(matte, camo, metal);
++    tagAll("stereo-cabinet");
+     addCabinet(matte, metal);
++    tagAll("storage");
+     addStorage(matte, metal);
++    tagAll("ceiling-joists-pipes-fixtures");
+     addCeiling(matte, metal);
++    tagAll("wall-screen-body");
+     addWallScreen(matte, metal);
+     const frontMetal = new PartBuilder();
++    frontMetal.tag("shutter");
+     addShutter(frontMetal);
+     const shade = propShade(tier);
+     const camoProps = camo.build((p, n, out) => {
+diff -ruN a/src/components/room/scene/zones/RackZone.tsx b/src/components/room/scene/zones/RackZone.tsx
+--- a/src/components/room/scene/zones/RackZone.tsx	2026-12-08 18:54:09
++++ b/src/components/room/scene/zones/RackZone.tsx	2026-12-08 18:54:09
+@@ -11,8 +11,8 @@
+ export default function RackZone() {
+     return (
+         <>
+-            <Rack />
+-            <AccessoryWall />
++            <group name="rack"><Rack /></group>
++            <group name="accessory-wall"><AccessoryWall /></group>
+         </>
+     );
+ }
+diff -ruN a/src/components/room/scene/zones/TableZone.tsx b/src/components/room/scene/zones/TableZone.tsx
+--- a/src/components/room/scene/zones/TableZone.tsx	2026-12-08 18:54:09
++++ b/src/components/room/scene/zones/TableZone.tsx	2026-12-08 18:54:09
+@@ -8,9 +8,9 @@
+ export default function TableZone() {
+     return (
+         <>
+-            <BlackBook />
+-            <Magazine />
+-            <SprayCans />
++            <group name="black-book-root"><BlackBook /></group>
++            <group name="magazine-root"><Magazine /></group>
++            <group name="spray-cans"><SprayCans /></group>
+         </>
+     );
+ }
+diff -ruN a/src/components/room/scene/zones/TvZone.tsx b/src/components/room/scene/zones/TvZone.tsx
+--- a/src/components/room/scene/zones/TvZone.tsx	2026-12-08 18:54:09
++++ b/src/components/room/scene/zones/TvZone.tsx	2026-12-08 18:54:09
+@@ -7,8 +7,8 @@
+ export default function TvZone() {
+     return (
+         <>
+-            <CrtTv />
+-            <DvdTower />
++            <group name="crt-tv"><CrtTv /></group>
++            <group name="dvd-tower"><DvdTower /></group>
+         </>
+     );
+ }

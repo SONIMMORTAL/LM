@@ -88,4 +88,13 @@ describe('site nav', () => {
         assert.equal(showsSiteFooter('/admin/orders'), false);
         assert.equal(showsSiteFooter('/music'), true);
     });
+
+    test('"/index" (how Vercel re-renders "/" on revalidate) is the room, not an inner page', () => {
+        assert.equal(normalizePath('/index'), '/');
+        assert.equal(normalizePath('/index/'), '/');
+        assert.equal(showsSiteHeader('/index'), false);
+        assert.equal(showsSiteFooter('/index'), false);
+        assert.equal(pageName('/index'), 'The room');
+        assert.equal(showsSiteHeader('/indexes'), true);
+    });
 });

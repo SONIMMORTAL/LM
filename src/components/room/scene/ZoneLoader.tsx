@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useThree } from "@react-three/fiber";
 import type { Camera, Group, Scene, WebGLRenderer } from "three";
 import type { StationId } from "@/lib/room/stations";
+import { createWarmCounter } from "@/lib/room/zone-warm";
 import { useRoomStore } from "../store";
 
 /** The stations the lazy M2 zones (scene/zones/*) draw: a visit to one wants them now */
@@ -75,6 +76,20 @@ export function useZonesWanted(): boolean {
     return wanted;
 }
 
+/** The lazy zones RoomScene mounts (the rack and accessory wall, the TV corner) */
+const ZONE_COUNT = 2;
+const warmZones = createWarmCounter(ZONE_COUNT);
+
+/**
+ * Calls `callback` once both lazy zones on this canvas are showing (warmed, or mounted before
+ * the shutter lifted): the baked room's upgrades wait for it, so they never compete with a
+ * zone's download, build and shader compile. Returns an unsubscribe: a canvas that goes away
+ * first must not leave its closure (renderer, scene, baked room) here.
+ */
+export function onZonesWarm(callback: () => void): () => void {
+    return warmZones.onWarm(callback);
+}
+
 /**
  * A zone that lands after the shutter is up: its shaders are compiled in the background
  * (KHR_parallel_shader_compile where the driver has it) and it's shown once they're done, so
@@ -105,6 +120,11 @@ export function WarmZone({ children }: { children: ReactNode }) {
             cancelled = true;
         };
     }, [warm, gl, scene, camera, invalidate]);
+    useEffect(() => {
+        if (!warm) return;
+        warmZones.warmed(1);
+        return () => warmZones.warmed(-1);
+    }, [warm]);
     return (
         <group ref={group} visible={warm}>
             {children}

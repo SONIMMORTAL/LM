@@ -136,7 +136,10 @@ function AccountChip({ onLogIn }: { onLogIn: () => void }) {
  * (the way back, where you are, the bag, a small menu button) and a short sheet that drops
  * under it instead of taking over the screen.
  *
- * It draws nothing in the room ("/"), whose HUD is the header there, nor in the admin.
+ * It draws nothing in the room ("/"), whose HUD is the header there, nor in the admin. On the
+ * live site the router can report the room as "/index" (Vercel re-renders "/" under that name
+ * when it revalidates); showsSiteHeader reads that as the room too, or phones would get this
+ * bar stacked under the HUD's.
  * It is 4rem tall (the strip and the bar), which the pages' top padding clears.
  */
 export function Header() {

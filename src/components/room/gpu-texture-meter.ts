@@ -3,7 +3,8 @@
  * at the GL calls themselves (texStorage, texImage, compressed uploads, generateMipmap,
  * deleteTexture), so canvas textures, texture arrays, render targets and video frames count
  * as well as the textureCache's own entries. The debug overlay shows the total against the
- * tier's texture budget. Nothing is wrapped unless the overlay is on.
+ * tier's texture budget. Nothing is wrapped unless the overlay is on. A context loss starts the
+ * count over.
  */
 
 export interface TextureMeter {
@@ -41,6 +42,55 @@ const BYTES_PER_TEXEL: Record<number, number> = {
     0x190a: 2, // LUMINANCE_ALPHA
     0x1906: 1, // ALPHA
 };
+
+/**
+ * Block-compressed formats (the baked room's KTX2 transcode targets): bytes per 4×4 block.
+ * three 0.185 allocates them with texStorage2D(target, levels, <enum>, w, h); counted as
+ * RGBA8 they would read 4-8× too high.
+ */
+const BLOCK_BYTES: Record<number, number> = {
+    0x93b0: 16, // ASTC 4x4 RGBA
+    0x93d0: 16, // ASTC 4x4 SRGB8_ALPHA8
+    0x8e8c: 16, // BPTC (BC7) RGBA
+    0x8e8d: 16, // BPTC (BC7) SRGB_ALPHA
+    0x9278: 16, // ETC2 RGBA8 EAC
+    0x9279: 16, // ETC2 SRGB8_ALPHA8 EAC
+    0x83f2: 16, // DXT3
+    0x83f3: 16, // DXT5
+    0x8c4e: 16, // DXT3 sRGB
+    0x8c4f: 16, // DXT5 sRGB
+    0x8d64: 8, // ETC1
+    0x9274: 8, // ETC2 RGB8
+    0x9275: 8, // ETC2 SRGB8
+    0x9276: 8, // ETC2 RGB8 punch-through alpha
+    0x9277: 8, // ETC2 SRGB8 punch-through alpha
+    0x83f0: 8, // DXT1 RGB
+    0x83f1: 8, // DXT1 RGBA
+    0x8c4c: 8, // DXT1 sRGB
+    0x8c4d: 8, // DXT1 sRGB alpha
+    0x9270: 8, // EAC R11
+    0x9271: 8, // EAC signed R11
+    0x9272: 16, // EAC RG11
+    0x9273: 16, // EAC signed RG11
+};
+
+/** PVRTC (old iOS GPUs; KTX2Loader's last block choice): 4 or 2 bits a pixel, never under 8×8 (4bpp) or 16×8 (2bpp) */
+const PVRTC_BITS: Record<number, 4 | 2> = {
+    0x8c00: 4, // RGB 4bpp
+    0x8c01: 2, // RGB 2bpp
+    0x8c02: 4, // RGBA 4bpp
+    0x8c03: 2, // RGBA 2bpp
+};
+
+/** Bytes of one level (one face, one layer): block-rounded for compressed formats */
+export function levelBytes(format: number, width: number, height: number): number {
+    const pvrtc = PVRTC_BITS[format];
+    if (pvrtc === 4) return (Math.max(width, 8) * Math.max(height, 8) * 4) / 8;
+    if (pvrtc === 2) return (Math.max(width, 16) * Math.max(height, 8) * 2) / 8;
+    const block = BLOCK_BYTES[format];
+    if (block) return Math.ceil(width / 4) * Math.ceil(height / 4) * block;
+    return width * height * (BYTES_PER_TEXEL[format] ?? 4);
+}
 
 const TEXTURE_2D = 0x0de1;
 const TEXTURE_CUBE_MAP = 0x8513;
@@ -93,6 +143,16 @@ export function attachTextureMeter(gl: WebGL2RenderingContext): TextureMeter {
         sizes.delete(texture);
     };
     const bpp = (format: number) => BYTES_PER_TEXEL[format] ?? 4;
+    const clearAll = () => {
+        sizes.clear();
+        bound.clear();
+        unit = 0;
+        total = 0;
+    };
+    // A lost context's textures are gone with it (three uploads them again as new ones on
+    // restore, and never deletes the old): start the count over, or each loss would add up
+    const canvas = gl.canvas as HTMLCanvasElement | OffscreenCanvas;
+    canvas.addEventListener("webglcontextlost", clearAll);
 
     const originals = {
         activeTexture: gl.activeTexture,
@@ -128,7 +188,7 @@ export function attachTextureMeter(gl: WebGL2RenderingContext): TextureMeter {
         clearTexture(texture);
         const faces = target === TEXTURE_CUBE_MAP ? 6 : 1;
         let bytes = 0;
-        for (let l = 0; l < levels; l++) bytes += Math.max(1, width >> l) * Math.max(1, height >> l) * bpp(format) * faces;
+        for (let l = 0; l < levels; l++) bytes += levelBytes(format, Math.max(1, width >> l), Math.max(1, height >> l)) * faces;
         record(texture, "storage", bytes, `${width}×${height}${faces > 1 ? " cube" : ""}`);
         return call("texStorage2D", args);
     };
@@ -139,7 +199,7 @@ export function attachTextureMeter(gl: WebGL2RenderingContext): TextureMeter {
         let bytes = 0;
         for (let l = 0; l < levels; l++) {
             const d = target === TEXTURE_3D ? Math.max(1, depth >> l) : depth;
-            bytes += Math.max(1, width >> l) * Math.max(1, height >> l) * d * bpp(format);
+            bytes += levelBytes(format, Math.max(1, width >> l), Math.max(1, height >> l)) * d;
         }
         record(texture, "storage", bytes, `${width}×${height}×${depth}`);
         return call("texStorage3D", args);
@@ -198,9 +258,8 @@ export function attachTextureMeter(gl: WebGL2RenderingContext): TextureMeter {
         },
         detach() {
             Object.assign(gl, originals);
-            sizes.clear();
-            bound.clear();
-            total = 0;
+            canvas.removeEventListener("webglcontextlost", clearAll);
+            clearAll();
         },
     };
 }

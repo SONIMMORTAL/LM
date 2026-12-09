@@ -6,6 +6,7 @@ import { useThree } from "@react-three/fiber";
 import { BackSide, BufferAttribute, BufferGeometry, FrontSide, type Color, type Material, type Mesh } from "three";
 import { stackThickness, type BlackBook as BlackBookData } from "@/lib/room/blackbook";
 import { BLACK_BOOK } from "@/lib/room/stations";
+import { roomTextureSizes } from "@/lib/room/texture-sizes";
 import { TIER_BUDGETS } from "@/lib/room/tier";
 import { createBindingMaterial, createPaperMaterial, fibreNormal } from "../materials/paper";
 import { useRoomStore, type RoomState } from "../store";
@@ -31,9 +32,9 @@ import { PageFlipView, applyEnvironment, type FlipDims, type FlipFrame, type Fli
  *    click the edge, or use ←/→ and BookPanel's buttons (store.turnBookPage). Clicking a print
  *    opens it in the gallery's lightbox. The paper stacks either side thicken and thin as you
  *    read; the last spread closes the back board over.
- *  - Pages are drawn a spread at a time at 1024 px a page (512 on Low and phones), prints at
- *    w=640 through /_next/image (heroCoverWidth for a print across both pages); only the open
- *    spread and its neighbours are held.
+ *  - Pages are drawn a spread at a time at 1024 px a page (768 desktop Mid, 512 Low desktops and
+ *    Mid phones, 384 Low phones), prints at w=640 through /_next/image (heroCoverWidth for a
+ *    print across both pages); only the open spread and its neighbours are held.
  * Reads the store; takes no props. Mounted by TableProps.
  */
 
@@ -357,9 +358,9 @@ export function BlackBook() {
 
     const budget = TIER_BUDGETS[tier];
     const small = tier === "low" || isPhone;
-    // Each page's texture width: 1024 on High, 768 on desktop Mid (its spreads are 14.8 MB a
-    // piece at 1024, with three or four held while it's open), 512 on Low and phones
-    const pageW = Math.min(small ? 512 : tier === "high" ? 1024 : 768, budget.maxTextureSize / 2);
+    // Each page's texture width (lib/room/texture-sizes): 1024 on High, 768 on desktop Mid, 512 on
+    // Low desktops and Mid phones, 384 on Low phones (a page shows about 150 px wide there)
+    const pageW = roomTextureSizes(tier, isPhone).bookPage;
     const format = useMemo(() => pageFormat(pageW, DIMS.leaf / DIMS.depth), [pageW]);
     const anisotropy = Math.min(small ? 4 : 8, gl.capabilities.getMaxAnisotropy());
 

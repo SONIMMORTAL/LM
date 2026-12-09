@@ -728,8 +728,12 @@ export class SlabBuilder {
             const dz = b.z - a.z;
             const length = Math.hypot(dx, dz);
             if (length < 1e-7) continue;
-            // Outward for a counter-clockwise outline seen from above (x right, z toward the viewer)
-            const edge: [number, number] = [dz / length, -dx / length];
+            // Outward for a counter-clockwise outline seen from above (x right, z toward the viewer):
+            // in (x, z) itself that outline turns clockwise, so outward is (−dz, dx). (The walls'
+            // winding already faces out; a sharp corner's wall takes this normal, and the other
+            // sign lit the stretch from the spine's sharp corner as if it faced in: a grey bar
+            // along the pages' and boards' front edges wherever point lights reach, Mid and High)
+            const edge: [number, number] = [-dz / length, dx / length];
             const na = a.n ?? edge;
             const nb = b.n ?? edge;
             const s1 = s + length;

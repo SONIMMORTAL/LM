@@ -1,0 +1,672 @@
+# The room's poster walls: every piece of art pasted, taped, framed, stuck or sprayed on the
+# walls of the 3D trap house, and the rights we hold to put it there.
+#
+# scripts/room/posters.mts reads this file, gives each piece its print look (paper, ink bleed,
+# sun fade, tears, creases, tape, staples, glue, water stains), lays the collage out on the
+# walls, packs it into the room's poster image (2048 px; 1024 on phones and Low) and writes:
+#   public/room/posters/atlas-2048.webp, atlas-1024.webp   the image the room draws
+#   art/posters-layout.json                                 every placement in metres (for Blender; not served)
+#   public/room/posters/full/<id>.webp                      large copies for the click-to-view box
+#   src/components/room/textures/poster-layout.ts           the same layout for the live room
+# Run it after changing anything here:
+#   node --experimental-strip-types scripts/room/posters.mts
+# (add --check to only check this file, --preview <dir> to also draw the walls flat)
+#
+# THE RULE: only art we own, have licensed, or that is in the public domain. The build refuses
+# any piece without a `rights` entry (type + proof). Never third-party art: no game, brand,
+# film or magazine art, no photos of people we don't have the rights to. The one exception is
+# art the site owner supplies and asks for on the wall: it goes up as `supplied` (see rights
+# below), with the record of who supplied it and when, and is never used on anything we sell.
+#
+# Each piece:
+#   id        unique, lowercase
+#   file      the source image, relative to the repo root (public/…, or local-assets/room/artwork/…)
+#   design    instead of a file: a piece drawn in code by the build (flyers, stickers, tags)
+#   title     shown in the click-to-view box
+#   credit    who made it, as it should be credited
+#   rights    type: own | licensed | public-domain | supplied
+#             proof: where the right comes from (licence, assignment, archive record …)
+#             supplied: the site owner handed it over for the walls, but it isn't ours to call
+#             our own art (a poster or a collage from their collection). It comes from
+#             local-assets/room/artwork/, its proof points at that folder's RIGHTS.md (who
+#             supplied it and when), and it is wall art only. The click-to-view box says
+#             "From our collection" instead of "Our own art"
+#   finish    wheat-paste | taped | framed | sticker | stencil
+#   paint     optional, stencils from a file only: `keep` sprays the file as it is, in its own
+#             colours and alpha (a two-tone tag cut out on transparency) instead of cutting it to
+#             one colour. It still gets the spray (soft edge, overspray, the wall's grain showing
+#             through) but no paper and no extra drips. The build refuses a kept-paint file
+#             without transparency or with an opaque edge (it would spray a box onto the wall),
+#             and sizes it by its paint, leaving the empty margin round it off: size_cm must
+#             match the paint's own proportions
+#   size_cm   [width, height] on the wall
+#   wall      back | left | right | counter (or a list)
+#   place     optional: { zone: copies } (zones are in scripts/room/posters-layout.mts);
+#             without it, one copy goes in the first zone on its wall with room
+#   variants  optional: how many differently worn prints a run of copies alternates between
+#   at        optional: { zone, u, v, tilt, scale } a fixed spot (u along the zone from its left
+#             edge, v up from its bottom, metres, to the piece's centre; tilt degrees; scale
+#             against size_cm, 1 if left out), or a list of them. It can go with `place` (a hero
+#             spot plus a run): every copy shares one print in the atlas, drawn at the biggest
+#             copy's size
+#
+# Art the owner drops in local-assets/room/artwork/ goes up only once it has an entry here.
+
+version: 1
+
+# Kept off the walls, with the reason, so nobody adds them back by accident. The room's black
+# book on the table leaves out the same archive prints (src/lib/room/blackbook.ts
+# ROOM_EXCLUDED_PRINTS; tests/room-posters.test.mts keeps the two lists in step).
+excluded:
+  # Other companies' characters, marks or covers in the frame
+  - file: public/gallery/box-truck-spider.jpg
+    reason: The truck piece paints a comic-book superhero and a "Gotham" caption, which are other companies' characters.
+  - file: public/gallery/box-truck-ladder.jpg
+    reason: The truck piece paints the Trix rabbit (General Mills) and Tony the Tiger (Kellogg's), other companies' characters.
+  - file: public/gallery/box-truck-portrait.jpg
+    reason: The same truck, with the Trix rabbit and Tony the Tiger behind the two people in the photo.
+  - file: public/gallery/blackbook-graveyard.jpg
+    reason: The page draws Marvel's black-suited Spider-Man climbing out of the tomb; it is also signed by the WSR crew and BOTPS, with no permission on record.
+  - file: public/gallery/hallway-record.jpg
+    reason: The photo is built round another label's LP sleeve (Beatminerz, "Brace 4 Impak"), with a Yankees cap in frame.
+  - file: public/gallery/dj-set.jpg
+    reason: The DJ's hoodie is a Nike swoosh and "Just Do It" parody, another company's mark.
+  - file: public/gallery/blackbook-extra-ketchup.jpg
+    reason: The page carries a Circle K "Extra Ketchup" sticker (another company's mark) and is signed by Doug Deals and Watu Fam, with no permission on record.
+  # Signed by an artist outside the label, with no permission on record. To put one up, add it
+  # back as a piece credited to the artist, with their permission in rights.proof.
+  - file: public/gallery/noxer-canvas.jpg
+    reason: A painting signed by Noxer (with D.O.D. and T.F.P.); the archive has no permission from the artist.
+  - file: public/gallery/areo-clown.jpg
+    reason: A marker drawing signed AREO four times; the archive has no permission from the artist.
+
+pieces:
+  # ── Album and tape covers (the label's own release art) ─────────────────────────────
+  - id: loudest-loaf-cover
+    file: public/loudest-loaf-cover.jpg
+    title: Loudest Loaf
+    credit: Rah Tha Ruler, album cover. Loaf Records, out now
+    rights: { type: own, proof: "Loaf Records release artwork (src/lib/discography.ts); the label's own album, owner-approved for the room (docs/head-and-shoulders-plan.md, sprint one)" }
+    finish: wheat-paste
+    size_cm: [42, 42]
+    wall: [back, right]
+    place: { back-tv: 3, right-main: 1 }
+    variants: 2
+
+  - id: god-is-good-cover
+    file: public/god-is-good-cover.jpg
+    title: God Is Good
+    credit: Shadow The Great, album cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records release artwork (src/lib/discography.ts, src/lib/releases.ts)" }
+    finish: wheat-paste
+    size_cm: [44, 44]
+    wall: [back, right]
+    place: { back-arcade: 3, right-main: 1 }
+    variants: 2
+
+  - id: lost-city-cover
+    file: public/LC1.jpg
+    title: Lost City
+    credit: Shadow The Great, album cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records release artwork (src/lib/discography.ts)" }
+    finish: wheat-paste
+    size_cm: [40, 40]
+    wall: [right, left]
+    place: { right-main: 2, left-front: 1 }
+
+  - id: commission-cover
+    file: public/THE COMMISSION.png
+    title: The Commission
+    credit: Shadow The Great, album cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records release artwork (src/lib/discography.ts)" }
+    finish: wheat-paste
+    size_cm: [40, 40]
+    wall: [back, right]
+    place: { back-acc-gap: 1, right-main: 1 }
+
+  - id: more-life-cover
+    file: public/more-life-cover-hd.jpg
+    title: More Life
+    credit: Shadow The Great, album cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records release artwork (src/lib/discography.ts)" }
+    finish: wheat-paste
+    size_cm: [40, 40]
+    wall: [back, right]
+    place: { back-acc-gap: 1, right-main: 1 }
+
+  - id: lftd-cover
+    file: public/LFTD.jpg
+    title: Live From The Dungeon
+    credit: Loaf Muzik, album cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records release artwork (src/lib/discography.ts)" }
+    finish: wheat-paste
+    size_cm: [40, 40]
+    wall: [back, left]
+    place: { back-corner: 1, left-front: 1 }
+
+  - id: knowledge-born-cover
+    file: public/knowledge-born.jpg
+    title: Knowledge Born
+    credit: Loaf Muzik, album cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records release artwork (src/lib/discography.ts)" }
+    finish: wheat-paste
+    size_cm: [40, 40]
+    wall: [back, right]
+    place: { back-corner: 1, right-main: 1 }
+
+  - id: god-is-good-audiobook-cover
+    file: public/god-is-good-audiobook-cover.jpg
+    title: God Is Good Audio Book
+    credit: Loaf Records Publication, cover
+    rights: { type: own, proof: "Loaf Records product artwork (src/lib/releases.ts)" }
+    finish: framed
+    size_cm: [26, 39]
+    wall: left
+    place: { left-counter: 1 }
+
+  - id: darkside-cover
+    file: public/darkside-cover.jpg
+    title: Darkside
+    credit: Shadow The Great, tape cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records tape artwork (src/lib/video-tapes.ts)" }
+    finish: wheat-paste
+    size_cm: [33, 33]
+    wall: right
+    place: { right-tv: 1 }
+
+  - id: lord-knows-cover
+    file: public/lord-knows-cover.jpg
+    title: Lord Knows
+    credit: Shadow The Great, tape cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records tape artwork (src/lib/video-tapes.ts)" }
+    finish: wheat-paste
+    size_cm: [30, 34]
+    wall: right
+    place: { right-tv: 1 }
+
+  - id: munchies-cover
+    file: public/MUNCHIES COVER.jpeg
+    title: Munchies Vol. 2
+    credit: Shadow The Great, tape cover. Loaf Records
+    rights: { type: own, proof: "Loaf Records tape artwork (src/lib/video-tapes.ts)" }
+    finish: wheat-paste
+    size_cm: [33, 33]
+    wall: [right, back]
+    place: { right-tv: 1, back-tv: 1 }
+
+  # ── Supplied by the owner, 2026-12-05 (local-assets/room/artwork/RIGHTS.md) ─────────
+  # Malcolm X and the Black Panther Party collage flank the wall screen over the stereo, the
+  # place of honour the plan asks for (3.3), framed by both overviews (desktop 1440 x 900 and
+  # the phone's). Neither names its artist or photographers: the credits say so rather than
+  # guess. The owner asked for both on the wall; the rights notes are kept with the originals,
+  # off the public repo. Neither is ours to call our own art, so both go up as `supplied` (the
+  # click-to-view box says "From our collection"), wall art only.
+  - id: malcolm-x-by-any-means
+    file: local-assets/room/artwork/malcolm-x-by-any-means.webp
+    title: Malcolm X, By Any Means Necessary
+    credit: Poster supplied by Loaf Records (artist not named)
+    rights: { type: supplied, proof: "Supplied by the site owner on 2026-12-05 as a poster for the wall, see local-assets/room/artwork/RIGHTS.md. Wall art only, never on anything we sell" }
+    finish: wheat-paste
+    size_cm: [66, 88]
+    wall: back
+    # The place of honour, left of the screen, its centre level with the screen's
+    at: { zone: back-hero-l, u: 0.365, v: 0.46, tilt: 0 }
+
+  - id: panther-party-collage
+    file: local-assets/room/artwork/panther-party-collage.jpg
+    title: Black Panther Party
+    credit: Collage supplied by Loaf Records (photographers not named)
+    rights: { type: supplied, proof: "Supplied by the site owner on 2026-12-05 as a poster for the wall, see local-assets/room/artwork/RIGHTS.md. Wall art only, never on anything we sell" }
+    finish: framed
+    size_cm: [68, 68]
+    wall: back
+    # Right of the screen, its centre level with Malcolm X's and the screen's
+    at: { zone: back-hero-r, u: 0.365, v: 0.36, tilt: 0 }
+
+  # The crew's real tag (loaf-tag-halo.webp), cut out as paint on transparency: black haze,
+  # white outline and drips, the thin violet halo. Two-tone, so its paint is kept as it is
+  - id: loaf-tag
+    file: local-assets/room/artwork/loaf-tag-halo-paint.png
+    title: LOAF
+    credit: Sprayed by the Loaf Records crew
+    rights: { type: own, proof: "The crew's own tag, supplied by the site owner on 2026-12-05 (local-assets/room/artwork/RIGHTS.md: loaf-tag-halo.webp); loaf-tag-halo-paint.png is that tag cut out as paint on transparency" }
+    finish: stencil
+    paint: keep
+    size_cm: [93, 55]
+    wall: [back, right]
+    # Over the accessory board, where the drawn throw-up was, and again over the crate
+    at:
+      - { zone: back-acc-top, u: 0.83, v: 0.3, tilt: -2 }
+      - { zone: right-crate, u: 0.79, v: 0.27, tilt: 3, scale: 0.86 }
+
+  # ── Crew art and the label's marks ──────────────────────────────────────────────────
+  - id: loaf-crew-carry
+    file: public/gallery/loaf-crew-carry.jpg
+    title: The crew carrying LOAF
+    credit: Loaf Records crew illustration
+    rights: { type: own, proof: "Loaf Records brand art (public/brand/loaf-crew-16x9.jpg; archive copy in src/components/gallery/prints.ts)" }
+    finish: wheat-paste
+    size_cm: [150, 69]
+    wall: left
+    at: { zone: left-rack-top, u: 1.95, v: 0.37, tilt: 0.3 }
+
+  - id: dungeon-crew
+    file: public/brand/dungeon-crew.png
+    title: The Dungeon
+    credit: Loaf Records crew illustration
+    rights: { type: own, proof: "Loaf Records brand art (public/brand/dungeon-crew.png)" }
+    finish: wheat-paste
+    size_cm: [96, 64]
+    wall: right
+    at: { zone: right-crate, u: 0.6, v: 0.98, tilt: -0.6 }
+
+  - id: loafman-crate
+    file: public/loafmancrate.jpg
+    title: Loafman digging
+    credit: Loaf Records mascot art
+    rights: { type: own, proof: "Loaf Records mascot art (public/loafmancrate.jpg)" }
+    finish: taped
+    size_cm: [36, 36]
+    wall: left
+    place: { left-rack-top: 1 }
+
+  - id: loafman-sticker
+    file: public/loafman.png
+    title: Loafman sticker
+    credit: Loaf Records mascot art
+    rights: { type: own, proof: "Loaf Records mascot art (public/loafman.png)" }
+    finish: sticker
+    size_cm: [8, 12]
+    wall: [back, right, left, counter]
+    place: { back-acc-gap: 1, back-screen-r: 1, right-main: 2, right-crate: 1, left-counter: 1, counter: 1 }
+
+  - id: loafman-stencil
+    file: public/loafman.png
+    title: Loafman stencil
+    credit: Loaf Records mascot, sprayed for the room
+    rights: { type: own, proof: "Loaf Records mascot art (public/loafman.png), cut as a stencil by the build" }
+    finish: stencil
+    size_cm: [44, 66]
+    wall: right
+    at: { zone: right-crate, u: 0.22, v: 0.38, tilt: 0 }
+
+  - id: lrl-badge
+    file: public/LRL.png
+    title: Loaf Records badge
+    credit: Loaf Records logo
+    rights: { type: own, proof: "Loaf Records logo (public/LRL.png)" }
+    finish: sticker
+    size_cm: [56, 56]
+    wall: left
+    at: { zone: left-counter, u: 0.72, v: 1.2, tilt: 0 }
+
+  - id: lrl-sticker
+    file: public/LRL.png
+    title: Loaf Records sticker
+    credit: Loaf Records logo
+    rights: { type: own, proof: "Loaf Records logo (public/LRL.png)" }
+    finish: sticker
+    size_cm: [9, 9]
+    wall: [back, right, left, counter]
+    place: { back-tv: 1, back-screen-l: 1, right-main: 2, left-rack-top: 1, counter: 1 }
+
+  - id: loaf-record-sticker
+    file: public/brand/loaf-record.jpg
+    title: Loaf Records slipmat sticker
+    credit: Loaf Records logo
+    rights: { type: own, proof: "Loaf Records logo (public/brand/loaf-record.jpg)" }
+    finish: sticker
+    size_cm: [7, 7]
+    wall: [back, right]
+    place: { back-arcade: 1, right-tv: 1, right-main: 1 }
+
+  - id: loaf-films-clapper
+    file: public/LOAFFILMS.png
+    title: Loaf Films
+    credit: Loaf Films logo, Loaf Records
+    rights: { type: own, proof: "Loaf Films logo (public/LOAFFILMS.png), the label's film arm" }
+    finish: sticker
+    size_cm: [26, 24]
+    wall: [right, left]
+    place: { right-tv: 1, left-rack-top: 1 }
+
+  - id: loaf-films-tag
+    file: public/loaf-films-graffiti.png
+    title: Loaf Films tag
+    credit: Loaf Films logo, sprayed for the room
+    rights: { type: own, proof: "Loaf Films logo (public/loaf-films-graffiti.png)" }
+    finish: stencil
+    size_cm: [60, 10]
+    wall: back
+    at: { zone: back-tv, u: 0.82, v: 0.08, tilt: -1.5 }
+
+  # ── The archive (public/gallery, captions as in src/components/gallery/prints.ts) ───
+  # Photos the label publishes as the crew's art on /gallery. The archive doesn't name who
+  # painted each one, so the credit says only where the photo comes from: the owner should
+  # confirm each artist (and add their name to `credit`) or move the piece to `excluded`.
+  - id: blackbook-spread
+    file: public/gallery/blackbook-spread.jpg
+    title: Blackbook, full spread
+    credit: Photo from the Loaf Records archive (artist not named)
+    rights: { type: own, proof: "Loaf Records archive photo, published by the label as the crew's art on /gallery (src/app/gallery/layout.tsx, src/lib/llms.ts); artist to be confirmed by the owner" }
+    finish: wheat-paste
+    size_cm: [64, 47]
+    wall: right
+    place: { right-main: 1 }
+
+  - id: blackbook-portrait-piece
+    file: public/gallery/blackbook-portrait-piece.jpg
+    title: Portrait piece
+    credit: Photo from the Loaf Records archive (artist not named)
+    rights: { type: own, proof: "Loaf Records archive photo, published by the label as the crew's art on /gallery (src/app/gallery/layout.tsx, src/lib/llms.ts); artist to be confirmed by the owner" }
+    finish: taped
+    size_cm: [21, 28]
+    wall: right
+    place: { right-main: 1 }
+
+  - id: rooftop-throwies
+    file: public/gallery/rooftop-throwies.jpg
+    title: Rooftop throwies
+    credit: Photo from the Loaf Records archive (artist not named)
+    rights: { type: own, proof: "Loaf Records archive photo, published by the label as the crew's art on /gallery (src/app/gallery/layout.tsx, src/lib/llms.ts); artist to be confirmed by the owner" }
+    finish: taped
+    size_cm: [15, 20]
+    wall: left
+    place: { left-counter: 1 }
+
+  - id: trailer-dusk
+    file: public/gallery/trailer-dusk.jpg
+    title: Trailer, at dusk
+    credit: Photo from the Loaf Records archive (artist not named)
+    rights: { type: own, proof: "Loaf Records archive photo, published by the label as the crew's art on /gallery (src/app/gallery/layout.tsx, src/lib/llms.ts); artist to be confirmed by the owner" }
+    finish: taped
+    size_cm: [20, 15]
+    wall: right
+    place: { right-main: 1 }
+
+  - id: trailer-night
+    file: public/gallery/trailer-night.jpg
+    title: Same wall, after dark
+    credit: Photo from the Loaf Records archive (artist not named)
+    rights: { type: own, proof: "Loaf Records archive photo, published by the label as the crew's art on /gallery (src/app/gallery/layout.tsx, src/lib/llms.ts); artist to be confirmed by the owner" }
+    finish: taped
+    size_cm: [20, 15]
+    wall: back
+    place: { back-arcade: 1 }
+
+  - id: loaf-face-sketch
+    file: public/gallery/loaf-face-sketch.jpg
+    title: LOAF, with a face
+    credit: Photo from the Loaf Records archive (artist not named)
+    rights: { type: own, proof: "Loaf Records archive photo, published by the label as the crew's art on /gallery (src/app/gallery/layout.tsx, src/lib/llms.ts); artist to be confirmed by the owner" }
+    finish: taped
+    size_cm: [24, 32]
+    wall: back
+    place: { back-acc-gap: 1 }
+
+  - id: loaf-outline-sketch
+    file: public/gallery/loaf-outline-sketch.jpg
+    title: LOAF outlines
+    credit: Photo from the Loaf Records archive (artist not named)
+    rights: { type: own, proof: "Loaf Records archive photo, published by the label as the crew's art on /gallery (src/app/gallery/layout.tsx, src/lib/llms.ts); artist to be confirmed by the owner" }
+    finish: taped
+    size_cm: [24, 32]
+    wall: left
+    place: { left-rack-top: 1 }
+
+  # ── Made in code for the room (the build draws these; nothing third-party in them) ───
+  # Street snipes: block letters on coloured stock, pasted in runs
+  - id: snipe-loudest-loaf
+    design: { kind: snipe, lines: ["LOUDEST", "LOAF", "RAH THA RULER", "OUT NOW"], paper: "#f2e43a", ink: "#111111" }
+    title: Loudest Loaf snipe
+    credit: Loaf Records street team, made for the room
+    rights: { type: own, proof: "Drawn in code by the build (scripts/room/posters-art.mts) from the label's own release name; type in Bebas Neue (SIL Open Font License)" }
+    finish: wheat-paste
+    size_cm: [36, 48]
+    wall: [back, right, left]
+    place: { back-tv: 2, right-main: 3, left-counter: 1 }
+    variants: 2
+
+  - id: snipe-god-is-good
+    design: { kind: snipe, lines: ["GOD", "IS GOOD", "SHADOW THE GREAT", "LOAF RECORDS"], paper: "#d8262a", ink: "#f6f1e4" }
+    title: God Is Good snipe
+    credit: Loaf Records street team, made for the room
+    rights: { type: own, proof: "Drawn in code by the build from the label's own release name; Bebas Neue (OFL)" }
+    finish: wheat-paste
+    size_cm: [36, 48]
+    wall: [right, left]
+    place: { right-main: 2, left-front: 2 }
+
+  - id: snipe-loaf-records
+    design: { kind: snipe, lines: ["LOAF", "RECORDS", "HIP-HOP & STREET ART", "BROOKLYN"], paper: "#141414", ink: "#f3eee2", accent: "#d8262a" }
+    title: Loaf Records snipe
+    credit: Loaf Records street team, made for the room
+    rights: { type: own, proof: "Drawn in code by the build; the label's own name; Bebas Neue (OFL)" }
+    finish: wheat-paste
+    size_cm: [36, 48]
+    wall: [back, right, left]
+    place: { back-corner: 1, right-main: 2, left-front: 1 }
+
+  - id: snipe-lost-city
+    design: { kind: snipe, lines: ["LOST", "CITY", "SHADOW THE GREAT", "STREAM IT LOUD"], paper: "#ff7bb0", ink: "#151515" }
+    title: Lost City snipe
+    credit: Loaf Records street team, made for the room
+    rights: { type: own, proof: "Drawn in code by the build from the label's own release name; Bebas Neue (OFL)" }
+    finish: wheat-paste
+    size_cm: [36, 48]
+    wall: [left, right]
+    place: { left-front: 2, right-main: 1 }
+
+  - id: snipe-lftd
+    design: { kind: snipe, lines: ["LIVE", "FROM THE", "DUNGEON", "LOAF MUZIK"], paper: "#7ee04c", ink: "#111111" }
+    title: Live From The Dungeon snipe
+    credit: Loaf Records street team, made for the room
+    rights: { type: own, proof: "Drawn in code by the build from the label's own release name; Bebas Neue (OFL)" }
+    finish: wheat-paste
+    size_cm: [36, 48]
+    wall: [back, right]
+    place: { back-corner: 1, right-tv: 1 }
+
+  - id: snipe-loaf-muzik
+    design: { kind: snipe, lines: ["LOAF", "MUZIK", "LOAF RECORDS", "BROOKLYN NY"], paper: "#f4efe2", ink: "#c8211d", accent: "#141414" }
+    title: Loaf Muzik snipe
+    credit: Loaf Records street team, made for the room
+    rights: { type: own, proof: "Drawn in code by the build; the group's own name; Bebas Neue (OFL)" }
+    finish: wheat-paste
+    size_cm: [26, 38]
+    wall: [back, right, left]
+    place: { back-screen-r: 1, back-screen-l: 2, right-tv: 1, left-counter: 1 }
+
+  # Show flyers: photocopied, a piece of the cover in halftone, taped or stapled up
+  - id: flyer-loudest-loaf
+    design: { kind: flyer, art: public/loudest-loaf-cover.jpg, top: "LOAF RECORDS PRESENTS", head: ["RAH THA RULER", "LOUDEST LOAF"], foot: ["OUT NOW", "LOAFRECORDS.SHOP"], paper: "#f4f1ea", ink: "#141414" }
+    title: Loudest Loaf flyer
+    credit: Loaf Records, made for the room from the album cover
+    rights: { type: own, proof: "Drawn in code by the build from the label's own album cover; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [21, 30]
+    wall: [counter, back, right]
+    place: { counter: 1, back-arcade: 1, right-main: 1 }
+
+  - id: flyer-god-is-good
+    design: { kind: flyer, art: public/god-is-good-cover.jpg, top: "LOAF RECORDS PRESENTS", head: ["SHADOW THE GREAT", "GOD IS GOOD"], foot: ["19 TRACKS · IN THE CRATE", "LOAFRECORDS.SHOP"], paper: "#e9f0f7", ink: "#1b2a55" }
+    title: God Is Good flyer
+    credit: Loaf Records, made for the room from the album cover
+    rights: { type: own, proof: "Drawn in code by the build from the label's own album cover; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [21, 30]
+    wall: [back, right]
+    place: { back-arcade: 1, right-main: 1 }
+
+  - id: flyer-more-life
+    design: { kind: flyer, art: public/more-life-cover-hd.jpg, top: "SHADOW THE GREAT", head: ["MORE", "LIFE"], foot: ["ON THE STEREO NOW", "LOAF RECORDS"], paper: "#fbe9e5", ink: "#b3161b" }
+    title: More Life flyer
+    credit: Loaf Records, made for the room from the album cover
+    rights: { type: own, proof: "Drawn in code by the build from the label's own album cover; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [15, 21]
+    wall: [back, left]
+    place: { back-screen-l: 1, left-counter: 1 }
+
+  - id: flyer-commission
+    design: { kind: flyer, art: public/THE COMMISSION.png, top: "LOAF RECORDS PRESENTS", head: ["THE", "COMMISSION"], foot: ["SHADOW THE GREAT", "IN THE CRATE"], paper: "#f2ede0", ink: "#151515" }
+    title: The Commission flyer
+    credit: Loaf Records, made for the room from the album cover
+    rights: { type: own, proof: "Drawn in code by the build from the label's own album cover; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [21, 30]
+    wall: [back, right]
+    place: { back-tv: 1, right-tv: 1 }
+
+  - id: flyer-lost-city
+    design: { kind: flyer, art: public/LC1.jpg, top: "SHADOW THE GREAT", head: ["LOST", "CITY"], foot: ["BROOKLYN · NYC", "LOAF RECORDS"], paper: "#eef3ee", ink: "#0e3b66" }
+    title: Lost City flyer
+    credit: Loaf Records, made for the room from the album cover
+    rights: { type: own, proof: "Drawn in code by the build from the label's own album cover; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [15, 21]
+    wall: [back, left]
+    place: { back-acc-gap: 1, left-front: 1 }
+
+  - id: flyer-lftd
+    design: { kind: flyer, art: public/LFTD.jpg, top: "LOAF MUZIK", head: ["LIVE FROM", "THE DUNGEON"], foot: ["RECORDED IN THE DUNGEON", "LOAF RECORDS"], paper: "#f4f4ee", ink: "#121212" }
+    title: Live From The Dungeon flyer
+    credit: Loaf Records, made for the room from the album cover
+    rights: { type: own, proof: "Drawn in code by the build from the label's own album cover; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [21, 30]
+    wall: [back, left]
+    place: { back-corner: 1, left-front: 1 }
+
+  - id: flyer-knowledge-born
+    design: { kind: flyer, art: public/knowledge-born.jpg, top: "LOAF MUZIK x KIDZ IN BROOKLYN", head: ["KNOWLEDGE", "BORN"], foot: ["16 TRACKS", "LOAF RECORDS"], paper: "#fff7d6", ink: "#1c1c1c" }
+    title: Knowledge Born flyer
+    credit: Loaf Records, made for the room from the album cover
+    rights: { type: own, proof: "Drawn in code by the build from the label's own album cover; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [15, 21]
+    wall: [right, back]
+    place: { right-crate: 1, back-screen-r: 1 }
+
+  - id: flyer-loaf-films
+    design: { kind: flyer, art: public/LOAFFILMS.png, top: "NOW SHOWING", head: ["LOAF", "FILMS"], foot: ["VIDEOS ON THE TOWER", "PRESS PLAY"], paper: "#f1efe9", ink: "#151515" }
+    title: Loaf Films flyer
+    credit: Loaf Films, made for the room
+    rights: { type: own, proof: "Drawn in code by the build from the Loaf Films logo; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [21, 30]
+    wall: [right, back]
+    place: { right-tv: 1, back-tv: 1 }
+
+  - id: flyer-tapes
+    design: { kind: flyer, art: public/darkside-cover.jpg, top: "SHADOW THE GREAT", head: ["DARKSIDE", "LORD KNOWS", "MUNCHIES"], foot: ["TAPES ON THE SHELF", "LOAF RECORDS"], paper: "#ece9f6", ink: "#2a1446" }
+    title: Tapes flyer
+    credit: Loaf Records, made for the room from the tape covers
+    rights: { type: own, proof: "Drawn in code by the build from the label's own tape cover; Bebas Neue (OFL)" }
+    finish: taped
+    size_cm: [15, 21]
+    wall: [right, left]
+    place: { right-main: 1, left-counter: 1 }
+
+  # Signs
+  - id: sign-packs
+    design: { kind: cardboard, lines: ["PACKS", "IN STOCK · ASK"] }
+    title: Packs sign
+    credit: Loaf Records, made for the room
+    rights: { type: own, proof: "Drawn in code by the build" }
+    finish: taped
+    size_cm: [50, 32]
+    wall: counter
+    at: { zone: counter, u: 0.95, v: 0.36, tilt: -3 }
+
+  - id: sign-crate
+    design: { kind: cardboard, lines: ["CDs · TAPES", "DIG IN"] }
+    title: Crate sign
+    credit: Loaf Records, made for the room
+    rights: { type: own, proof: "Drawn in code by the build" }
+    finish: taped
+    size_cm: [34, 22]
+    wall: right
+    place: { right-crate: 1 }
+
+  # Stickers
+  - id: sticker-loaf-muzik
+    design: { kind: sticker-word, text: "LOAF MUZIK", colorways: [["#d8262a", "#ffffff"], ["#111111", "#f3d23a"], ["#f3d23a", "#111111"], ["#2c6a3a", "#f6f1e4"]] }
+    title: LOAF MUZIK sticker
+    credit: Loaf Muzik, made for the room
+    rights: { type: own, proof: "Drawn in code by the build; the group's own name; Bebas Neue (OFL)" }
+    finish: sticker
+    size_cm: [11, 5]
+    wall: [back, right, left, counter]
+    place: { back-tv: 2, back-arcade: 1, back-screen-l: 1, back-acc-gap: 1, back-acc-top: 1, back-corner: 2, right-tv: 1, right-main: 3, right-crate: 1, left-rack-top: 2, left-counter: 2, left-front: 2, counter: 2 }
+
+  - id: sticker-hello
+    design: { kind: slap-tag, names: ["SHADOW", "OSO DOPE", "LOAF", "AR IMMORTAL", "RAH"] }
+    title: Hello, my name is
+    credit: Loaf Records crew tags, and AR IMMORTAL who built the room; made for the room
+    rights: { type: own, proof: "Drawn in code by the build; crew names from the label's own roster, plus AR IMMORTAL, added by request on 2026-12-08 (the crew rules in src/lib/crew.ts apply)" }
+    finish: sticker
+    size_cm: [9, 6.5]
+    wall: [back, right, left, counter]
+    place: { back-tv: 1, back-arcade: 1, back-acc-top: 2, back-corner: 1, right-tv: 1, right-main: 3, left-rack-top: 1, left-counter: 1, left-front: 1, counter: 2 }
+
+  - id: sticker-new
+    design: { kind: price-gun, texts: ["NEW", "NEW", "$10", "NEW", "LOAF"] }
+    title: Price-gun NEW sticker
+    credit: Loaf Records, made for the room
+    rights: { type: own, proof: "Drawn in code by the build" }
+    finish: sticker
+    size_cm: [4.5, 2.4]
+    wall: [counter, right, back, left]
+    place: { counter: 5, right-main: 2, back-tv: 1, left-counter: 2 }
+
+  - id: sticker-bk
+    design: { kind: crown-bk }
+    title: BK crown sticker
+    credit: Loaf Records, made for the room
+    rights: { type: own, proof: "Drawn in code by the build" }
+    finish: sticker
+    size_cm: [8, 8]
+    wall: [back, right, left]
+    place: { back-tv: 1, back-screen-r: 1, right-main: 2, left-front: 1 }
+
+  - id: sticker-out-now
+    design: { kind: starburst, lines: ["OUT", "NOW"], color: "#f3d23a", ink: "#d8262a" }
+    title: Out now sticker
+    credit: Loaf Records, made for the room
+    rights: { type: own, proof: "Drawn in code by the build" }
+    finish: sticker
+    size_cm: [10, 10]
+    wall: [back, right, counter]
+    place: { back-tv: 1, right-main: 1, counter: 1 }
+
+  # Sprayed straight on the wall
+  - id: tag-shadow
+    design: { kind: handstyle, text: "SHADOW THE GREAT", color: "#141414" }
+    title: Shadow The Great tag
+    credit: Loaf Records, sprayed for the room
+    rights: { type: own, proof: "Drawn in code by the build; the artist's own name" }
+    finish: stencil
+    size_cm: [100, 26]
+    wall: left
+    at: { zone: left-front, u: 0.75, v: 2.45, tilt: -3 }
+
+  - id: throwup-bk
+    design: { kind: crown-throwup }
+    title: BK crown throw-up
+    credit: Loaf Records, sprayed for the room
+    rights: { type: own, proof: "Drawn in code by the build" }
+    finish: stencil
+    size_cm: [46, 46]
+    wall: right
+    at: { zone: right-main, u: 1.75, v: 0.7, tilt: 4 }
+
+  - id: tag-oso
+    design: { kind: handstyle, text: "OSO DOPE", color: "#c5281f" }
+    title: Oso Dope tag
+    credit: Loaf Records, sprayed for the room
+    rights: { type: own, proof: "Drawn in code by the build; the artist's own name" }
+    finish: stencil
+    size_cm: [64, 20]
+    wall: back
+    at: { zone: back-corner, u: 0.4, v: 0.5, tilt: 2 }

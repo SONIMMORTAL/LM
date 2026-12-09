@@ -4,6 +4,8 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { toast } from "react-hot-toast";
+import { announceRoomReady } from "@/components/home/intro-handoff";
+import { clearPrefetched, prefetchBakeFirstFrame } from "@/lib/room/bake/prefetch";
 import type { RoomTrack } from "@/lib/room/catalog";
 import { decideTier, parseSavedTier, SAVED_TIER_KEY, type QualityChoice, type QualityTier } from "@/lib/room/tier";
 import {
@@ -16,11 +18,12 @@ import {
     serializeRoomUrl,
     type RoomRoute,
 } from "@/lib/room/url";
-import { cancelBoot, crashCount, markBoot, markStable, STABLE_AFTER_MS } from "./crash-guard";
+import { cancelBoot, crashCount, markBoot, markLive, markStable, STABLE_AFTER_MS } from "./crash-guard";
 import { loadRoom } from "./load-room";
 import { PosterRoom, type PosterReason } from "./PosterRoom";
 import { probeWebGL, readDeviceHints, readPhoneViewport, visibleTimeout, whenIntroFinished } from "./probe";
 import { RoomErrorBoundary } from "./RoomErrorBoundary";
+import { saveTier } from "./saved-tier";
 import type { RoomExitReason } from "./types";
 
 export interface RoomGateProps {
@@ -45,6 +48,19 @@ const FAILURE_TOAST: Partial<Record<RoomExitReason, string>> = {
     timeout: "The 3D room took too long to open, so here it is as a still.",
     "context-lost": "Your graphics dropped the 3D room, so here it is as a still.",
 };
+
+/** The same failures on a deep link, which lands on the linked thing's own page (lib/room/fallback) rather than the still */
+const FAILURE_TOAST_PAGE: Partial<Record<RoomExitReason, string>> = {
+    error: "The 3D room hit a snag, so here's the regular page instead.",
+    timeout: "The 3D room took too long to open, so here's the regular page instead.",
+    "context-lost": "Your graphics dropped the 3D room, so here's the regular page instead.",
+};
+
+/** Tell the visitor why the room went, in words that match where they landed: the still, or a deep link's own page */
+function failureToast(reason: RoomExitReason, leftForPage: boolean): void {
+    const message = (leftForPage ? FAILURE_TOAST_PAGE[reason] : undefined) ?? FAILURE_TOAST[reason];
+    if (message) toast(message, { id: "room-exit" });
+}
 
 /** The poster's reason for an exit from the room (also what a later visit this session reads back) */
 function exitPoster(reason: string | null): PosterReason {
@@ -98,6 +114,8 @@ interface RoomDecision {
     renderer: string | null;
     isPhone: boolean;
     debug: boolean;
+    /** Draw the baked lighting (false with ?bake=0) */
+    bake: boolean;
 }
 
 type Phase =
@@ -143,7 +161,9 @@ function stripRoomParams(): void {
  * it with hotspot links, ./PosterRoom) where it can't run. It reads ?room= and the saved
  * preference (lib/room/url roomWanted), then the probe and the crash guard (lib/room/tier
  * decideTier). Only after it decides "room" does it load the room's chunk (load-room.ts), so
- * the poster never downloads three or R3F.
+ * the poster never downloads three or R3F. That happens as soon as the page is up, so on a
+ * first visit the room loads behind the intro film; when it reports P0 ready the gate tells the
+ * film to give way (home/intro-handoff) rather than holding a ready room for the rest of it.
  *
  * A deep link (?view=…) that can't be shown in 3D goes to the page that holds the same thing
  * (lib/room/fallback). Failures after the room is up (a render error, a lost GPU, P0 not ready
@@ -180,24 +200,27 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
             window.clearTimeout(stableTimerRef.current);
             // Handled, not a crash: take the boot mark back
             if (bootRef.current === "booting") cancelBoot();
+            // Leaving on purpose isn't a kill either
+            markLive(false);
             bootRef.current = "idle";
             writeStorage(session, ROOM_OFF_KEY, reason);
             if (reason === "quality-2d") writeStorage(local, ROOM_PREF_KEY, null);
 
             const poster: Phase = { kind: "poster", reason: exitPoster(reason) };
-            const message = FAILURE_TOAST[reason];
-            if (message) toast(message, { id: "room-exit" });
+            const failed = FAILURE_TOAST[reason] !== undefined;
             const route = parseRoomUrl(window.location.search);
             // A failure on a deep link still lands on the thing that was linked; choosing
             // 2D means staying on the home page
-            if (message && route.view) {
+            if (failed && route.view) {
                 void redirect(route).then((left) => {
+                    failureToast(reason, left);
                     if (left) return;
                     stripRoomParams();
                     setPhase(poster);
                 });
                 return;
             }
+            failureToast(reason, false);
             stripRoomParams();
             setPhase(poster);
         },
@@ -207,12 +230,15 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
     const handleReady = useCallback(() => {
         if (readyRef.current) return;
         readyRef.current = true;
+        // The intro film (if it's still running) gives way to the room now, not at its end
+        announceRoomReady();
         cancelReadyTimerRef.current();
         window.clearTimeout(stableTimerRef.current);
         stableTimerRef.current = window.setTimeout(() => {
             if (bootRef.current !== "booting") return;
             markStable();
             bootRef.current = "stable";
+            markLive(!document.hidden);
         }, STABLE_AFTER_MS);
     }, []);
 
@@ -273,6 +299,13 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
         }
 
         const tier = decision.tier;
+        // A load the browser killed (crash guard) dropped this one to Low: on Auto, later
+        // visits and reloads on this GPU start there too, not back at the tier that died
+        if (decision.reason === "crashed once" && !flags.quality) saveTier(probe.renderer, tier);
+        const bake = flags.bake !== "off";
+        // The baked room's first frame (glb + lightmap, the same on every tier) downloads
+        // alongside the room's chunk; the room parses it once its renderer exists
+        if (bake) prefetchBakeFirstFrame();
         loadRoom().then(
             () => {
                 if (isCancelled()) return;
@@ -285,14 +318,16 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
                         renderer: probe.renderer,
                         isPhone,
                         debug: flags.debug === "room",
+                        bake,
                     },
                 });
             },
             (error: unknown) => {
                 if (isCancelled()) return;
                 console.error("Room chunk failed to load", error);
-                toast(FAILURE_TOAST.error ?? "", { id: "room-exit" });
-                void showPoster(route, "failed");
+                // The bake's first-frame bytes would otherwise stay held for the page's life
+                clearPrefetched();
+                void showPoster(route, "failed").then((left) => failureToast("error", left));
             },
         );
     });
@@ -323,20 +358,29 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
             cancelReadyTimerRef.current = visibleTimeout(onReadyTimeout, READY_TIMEOUT_MS);
         });
 
-        // A reload or leaving the page isn't a crash; coming back from the back/forward cache resumes the boot
+        // A reload or leaving the page isn't a crash; coming back from the back/forward cache resumes the boot.
+        // Once settled, the live mark follows the room being on screen: a page killed in the
+        // background isn't the room's crash
         let paused = false;
         const onPageHide = () => {
+            if (bootRef.current === "stable") markLive(false);
             if (bootRef.current !== "booting") return;
             cancelBoot();
             paused = true;
         };
         const onPageShow = (event: PageTransitionEvent) => {
-            if (!event.persisted || !paused) return;
+            if (!event.persisted) return;
+            if (bootRef.current === "stable") markLive(!document.hidden);
+            if (!paused) return;
             markBoot();
             paused = false;
         };
+        const onVisibility = () => {
+            if (bootRef.current === "stable") markLive(!document.hidden);
+        };
         window.addEventListener("pagehide", onPageHide);
         window.addEventListener("pageshow", onPageShow);
+        document.addEventListener("visibilitychange", onVisibility);
 
         return () => {
             stopWaiting();
@@ -344,9 +388,12 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
             window.clearTimeout(stableTimerRef.current);
             window.removeEventListener("pagehide", onPageHide);
             window.removeEventListener("pageshow", onPageShow);
+            document.removeEventListener("visibilitychange", onVisibility);
             // Leaving "/" (or exiting) before the room settled
             if (bootRef.current === "booting" && !paused) cancelBoot();
             if (bootRef.current === "booting") bootRef.current = "idle";
+            // …or after: a clean end, not a kill
+            if (bootRef.current === "stable") markLive(false);
         };
     }, [roomUp]);
 

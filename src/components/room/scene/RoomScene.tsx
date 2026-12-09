@@ -3,22 +3,27 @@
 
 import { Suspense, lazy, useEffect } from "react";
 import { useThree } from "@react-three/fiber";
+import { BAKE_CHECK_MS, BAKE_FALLBACK_MS, BAKE_WAIT_MS, firstFrameDownloadLate, type ProbeSample } from "@/lib/room/bake/first-frame-wait";
+import { bakePrefetchProgress } from "@/lib/room/bake/prefetch";
 import { mountHeroKeepers } from "../materials/heroMaterials";
-import { useRoomStore } from "../store";
+import { selectBaked, useRoomStore } from "../store";
+import { BakeDebug } from "./BakeDebug";
 import { CameraRig } from "./CameraRig";
 import { Crate, whenCrateCoversReady } from "./Crate";
 import { Lights } from "./Lights";
 import { NewReleaseDisplay } from "./NewReleaseDisplay";
+import { PostFXMount } from "./PostFXMount";
 import { Shell, whenShellArtReady } from "./Shell";
 import { Stereo } from "./Stereo";
+import { StereoScreen, whenStereoScreenReady } from "./StereoScreen";
 import { TableProps } from "./TableProps";
 import { Ticker } from "./Ticker";
 import { WarmZone, compileScene, useZonesWanted } from "./ZoneLoader";
 
 /**
  * The M2 zones load in their own chunks, so the room's first download is the shell, the
- * crate, the new-release display on the counter (it shares the crate's cover atlas) and the
- * stereo. RoomScene asks for them at the first idle moment after the shutter
+ * crate, the new-release display on the counter (it shares the crate's cover atlas), the
+ * stereo and the wall screen over it (its still; the clip waits until the room is on screen). RoomScene asks for them at the first idle moment after the shutter
  * lifts, or straight away for a deep link into one (ZoneLoader's useZonesWanted); each zone
  * appears once its chunk lands and its shaders are compiled. The TableProps hotspot and the
  * station tabs work meanwhile.
@@ -32,11 +37,70 @@ const BACKGROUND = "#0a0c0b";
 /** P0 gets this long for its art before the shutter lifts anyway (the gate allows 16 s of visible time) */
 const ART_WAIT_MS = 6000;
 
+function wait(ms: number, timers: number[]): Promise<void> {
+    return new Promise<void>((resolve) => {
+        timers.push(window.setTimeout(resolve, ms));
+    });
+}
+
 /**
- * P0 readiness: once the shell's art and the crate's covers are in (or ART_WAIT_MS passes),
- * compile every shader off the main path, render, and tell the store. The shutter lifts on
- * `ready` and the gate's timer stops. A remount (tier change, context-loss ladder) only
- * re-warms the shaders: the room is already open.
+ * The shell's part of P0 when the room starts baked: the baked first frame (glb, lightmap and
+ * transcoder), or the live room instead. It falls back to the live room (lib/room/bake/
+ * first-frame-wait) when the first frame isn't in BAKE_WAIT_MS after the mount, or sooner when
+ * the prefetch's download rate says it can't be; the live room then gets BAKE_FALLBACK_MS for
+ * its art (at least until the live art's own ART_WAIT_MS from the mount). A load error that
+ * already went live gets the same.
+ */
+function bakedShellReady(mountedAt: number, timers: number[], isCancelled: () => boolean): Promise<void> {
+    return new Promise<void>((resolve) => {
+        let settled = false;
+        let live = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+        };
+        // The baked first frame placed (or, after a fallback, the live shell's art)
+        void whenShellArtReady().then(finish);
+        const goLive = () => {
+            if (live) return;
+            live = true;
+            const now = performance.now();
+            const artWait = Math.max(BAKE_FALLBACK_MS, mountedAt + ART_WAIT_MS - now);
+            void Promise.race([whenShellArtReady(), wait(artWait, timers)]).then(finish);
+        };
+        const deadline = mountedAt + BAKE_WAIT_MS;
+        const samples: ProbeSample[] = [];
+        const check = () => {
+            if (settled || live || isCancelled()) return;
+            const store = useRoomStore.getState();
+            const { bake } = store;
+            // A load error (or an unsupported device) already sent it live
+            if (bake.mode !== "baked") return goLive();
+            if (bake.status === "loading") {
+                const now = performance.now();
+                const progress = bakePrefetchProgress();
+                let reason = "";
+                if (now >= deadline) reason = `first frame over ${BAKE_WAIT_MS / 1000} s`;
+                else if (firstFrameDownloadLate(progress, samples, now, deadline)) reason = "first frame too slow to download";
+                if (reason) {
+                    store.fallBackToLive(reason);
+                    return goLive();
+                }
+                if (progress) samples.push({ t: now, received: progress.received });
+            }
+            timers.push(window.setTimeout(check, BAKE_CHECK_MS));
+        };
+        check();
+    });
+}
+
+/**
+ * P0 readiness: once the shell's art, the crate's covers and the wall screen's still are in (each
+ * capped: ART_WAIT_MS for the live art, bakedShellReady for the baked shell), compile every
+ * shader off the main path, render, and tell the store. The shutter lifts on `ready` and the
+ * gate's timer stops. A remount (tier change, context-loss ladder) only re-warms the shaders:
+ * the room is already open.
  */
 function Readiness() {
     const gl = useThree((state) => state.gl);
@@ -45,14 +109,15 @@ function Readiness() {
     useEffect(() => {
         let cancelled = false;
         const isCancelled = () => cancelled;
-        let timer = 0;
+        const timers: number[] = [];
         // One frame first, so every sibling's mount effect (Shell's and the Crate's loads) has run
         const raf = requestAnimationFrame(() => {
-            const art = Promise.all([whenShellArtReady(), whenCrateCoversReady()]);
-            const cap = new Promise<void>((resolve) => {
-                timer = window.setTimeout(resolve, ART_WAIT_MS);
-            });
-            void Promise.race([art, cap])
+            const mountedAt = performance.now();
+            const others = Promise.race([Promise.all([whenCrateCoversReady(), whenStereoScreenReady()]), wait(ART_WAIT_MS, timers)]);
+            const shell = selectBaked(useRoomStore.getState())
+                ? bakedShellReady(mountedAt, timers, isCancelled)
+                : Promise.race([whenShellArtReady(), wait(ART_WAIT_MS, timers)]);
+            void Promise.all([shell, others])
                 .then(() => {
                     if (cancelled) return;
                     const store = useRoomStore.getState();
@@ -72,7 +137,7 @@ function Readiness() {
         return () => {
             cancelled = true;
             cancelAnimationFrame(raf);
-            window.clearTimeout(timer);
+            timers.forEach((timer) => window.clearTimeout(timer));
         };
     }, [gl, get, invalidate]);
     return null;
@@ -95,6 +160,7 @@ function HeroKeepers() {
  */
 export function RoomScene() {
     const zones = useZonesWanted();
+    const debug = useRoomStore((state) => state.debug);
     return (
         <>
             <color attach="background" args={[BACKGROUND]} />
@@ -105,6 +171,7 @@ export function RoomScene() {
             <Crate />
             <NewReleaseDisplay />
             <Stereo />
+            <StereoScreen />
             {zones && (
                 <Suspense fallback={null}>
                     <WarmZone>
@@ -122,6 +189,8 @@ export function RoomScene() {
             )}
             <HeroKeepers />
             <Readiness />
+            {debug && <BakeDebug />}
+            <PostFXMount />
         </>
     );
 }

@@ -25,10 +25,11 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import { accessorySlots, pickVariant, type RoomAccessory } from "@/lib/room/rack";
 import { ACCESSORY_WALL, ZONE_BOXES, boxCentre, inspectAnchor, type Vec3 } from "@/lib/room/stations";
 import { clothShape, createClothGeometry, createClothMaterial, createRackLight, shapeVectors, type ClothShape } from "../materials/garment-cloth";
-import { useRoomStore } from "../store";
+import { selectBaked, useRoomStore } from "../store";
 import { loadGarmentStock, stockCell, type GarmentStock } from "../textures/garment-atlas";
 import { estimatedPrepared, railColour } from "../textures/garment-images";
 import { useBakedParts } from "./baked";
+import { ACCESSORY_LED_COLOR, ACCESSORY_LED_GAIN, accessoryLedBoxes } from "./accessory-leds";
 import { GarmentHero } from "./GarmentHero";
 import { Hotspot } from "./Hotspot";
 import { noRaycast } from "./Lights";
@@ -205,6 +206,8 @@ export function AccessoryWall() {
     const element = connected ?? gl.domElement;
     const anisotropy = Math.min(tier === "low" ? 4 : 8, gl.capabilities.getMaxAnisotropy());
 
+    // The baked room draws the pegboard and the shelves' frame (its LED strips are in Lights' emitters)
+    const baked = useRoomStore(selectBaked);
     const items: RoomAccessory[] = useMemo(() => accessories ?? [], [accessories]);
     const slots = useMemo(() => accessorySlots(items), [items]);
     const here = station === "accessories";
@@ -216,6 +219,7 @@ export function AccessoryWall() {
     // ── Shelves, brackets and easels: one baked draw call ────────────────────
     const shelvesPart = useBakedParts(
         (parts) => {
+            if (baked) return;
             for (const y of shelves) {
                 parts.box([width - 0.08, 0.026, shelfDepth], [cx, y - 0.013, z + shelfDepth / 2 + 0.004], PALETTE.oak);
                 // The lip that hides the LED strip
@@ -238,11 +242,14 @@ export function AccessoryWall() {
                 parts.box([0.06, 0.09, 0.003], [0, 0.045, -0.02], "#b8c6cc", { turn: [-0.3, 0, 0], frame });
             });
         },
-        `wall-shelves|${items.map((item) => item.id).join(",")}`
+        `wall-shelves|${baked ? "baked" : "live"}|${items.map((item) => item.id).join(",")}`
     );
 
     // ── Board, LEDs and shadows ──────────────────────────────────────────────
     const decor = useMemo(() => {
+        const shadowMap = shadowTexture();
+        const shadowMaterial = new MeshBasicMaterial({ map: shadowMap, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+        if (baked) return { boardMap: null, boardAndLed: null, boardMaterial: null, shadowMap, shadowMaterial };
         const slotPoints = slots.flatMap(({ slot }) => (slot ? [{ x: slot.position[0], y: slot.position[1] }] : []));
         const boardMap = boardTexture(slotPoints);
         // The board and its LED strips are one mesh: the strips read the board texture's white
@@ -255,7 +262,7 @@ export function AccessoryWall() {
                 const uv = flat.getAttribute("uv");
                 for (let i = 0; i < count; i++) uv.setXY(i, BOARD_WHITE_UV[0], BOARD_WHITE_UV[1]);
             }
-            const warm = [1, 0.95, 0.84].map((c) => c * brightness);
+            const warm = ACCESSORY_LED_COLOR.map((c) => c * brightness);
             flat.setAttribute("color", new Float32BufferAttribute(Array.from({ length: count }, () => warm).flat(), 3));
             const out = new BufferGeometry();
             for (const name of ["position", "normal", "uv", "color"]) out.setAttribute(name, flat.getAttribute(name));
@@ -267,28 +274,22 @@ export function AccessoryWall() {
         const boardUv = board.getAttribute("uv");
         for (let i = 0; i < boardUv.count; i++) boardUv.setY(i, BOARD_V0 + boardUv.getY(i) * (1 - BOARD_V0));
         coloured(board, 1 / 0.95, false);
-        const strip = (sx: number, sy: number, sz: number, x: number, y: number, zz: number) => {
+        for (const { size: [sx, sy, sz], centre: [x, y, zz] } of accessoryLedBoxes()) {
             const box = new BoxGeometry(sx, sy, sz);
             box.translate(x, y, zz);
-            coloured(box, 1.7, true);
-        };
-        strip(width - 0.04, 0.012, 0.01, cx, top - 0.02, z + 0.012);
-        for (const y of shelves) strip(width - 0.12, 0.006, 0.006, cx, y - 0.03, z + shelfDepth - 0.014);
-        for (const x of [xFrom + 0.015, xTo - 0.015]) strip(0.008, height - 0.06, 0.008, x, bottom + height / 2, z + 0.01);
+            coloured(box, ACCESSORY_LED_GAIN, true);
+        }
         const boardAndLed = mergeGeometries(parts) ?? new BoxGeometry(0, 0, 0);
         parts.forEach((part) => part.dispose());
         const boardMaterial = new MeshBasicMaterial({ map: boardMap, vertexColors: true, toneMapped: false });
-
-        const shadowMap = shadowTexture();
-        const shadowMaterial = new MeshBasicMaterial({ map: shadowMap, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
         return { boardMap, boardAndLed, boardMaterial, shadowMap, shadowMaterial };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [slots]);
+    }, [slots, baked]);
     useEffect(
         () => () => {
-            decor.boardMap.dispose();
-            decor.boardAndLed.dispose();
-            decor.boardMaterial.dispose();
+            decor.boardMap?.dispose();
+            decor.boardAndLed?.dispose();
+            decor.boardMaterial?.dispose();
             decor.shadowMap.dispose();
             decor.shadowMaterial.dispose();
         },
@@ -578,7 +579,7 @@ export function AccessoryWall() {
 
     return (
         <>
-            <mesh geometry={decor.boardAndLed} material={decor.boardMaterial} raycast={noRaycast} />
+            {decor.boardAndLed && decor.boardMaterial && <mesh geometry={decor.boardAndLed} material={decor.boardMaterial} raycast={noRaycast} />}
             {shelvesPart.geometry && <mesh geometry={shelvesPart.geometry} material={shelvesPart.material} raycast={noRaycast} />}
             {count > 0 && (
                 <>

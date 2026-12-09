@@ -5,24 +5,32 @@ import { toast } from "react-hot-toast";
 import { useCart } from "@/context/CartContext";
 import { buildCrate } from "@/lib/room/catalog";
 import { isPortrait } from "@/lib/room/stations";
-import { stepDown } from "@/lib/room/tier";
+import { stepDown, textureBudgetBytes } from "@/lib/room/tier";
 import { isSameThing, parentRoute, parseRoomUrl, sameRoute, serializeRoomUrl, type RoomRoute } from "@/lib/room/url";
 import { RoomCanvas } from "./scene/RoomCanvas";
 import { useZonesWanted } from "./scene/ZoneLoader";
 import { RoomHud } from "./hud/RoomHud";
 import { RoomMap } from "./hud/RoomMap";
+import { StationDock } from "./hud/StationDock";
+import { StationSwipe } from "./hud/StationSwipe";
+import { OutNowToast } from "./hud/OutNowToast";
 import { LiveRegion } from "./hud/LiveRegion";
 import { ShutterLoader } from "./hud/ShutterLoader";
 import { ReleaseCard } from "./hud/ReleaseCard";
+import { PosterLightbox, usePosterLightbox } from "./hud/PosterLightbox";
 import { StereoPanel } from "./hud/StereoPanel";
 import { DebugOverlay } from "./hud/DebugOverlay";
 import { PurchaseModals } from "./hud/PurchaseModals";
 import { RoomErrorBoundary } from "./RoomErrorBoundary";
+import { disposeBake } from "./bake/baked-room";
+import { bootBakeLoaders } from "./bake/loaders";
+import { saveTier } from "./saved-tier";
 import { ensureMerch, ensureVideos, resetRoomData, staticVideoShelf } from "./data";
 import { attachRoomKeyboard } from "./keyboard";
 import { onState, requestState } from "./player-bridge";
 import { whenIntroFinished } from "./probe";
-import { selectRoute, selectTouchAction, useRoomStore } from "./store";
+import { selectBaked, selectRoute, selectTouchAction, useRoomStore } from "./store";
+import { textureCache } from "./textures/texture-cache";
 import type { RoomExperienceProps } from "./types";
 import { onVideoYield } from "./video-bridge";
 
@@ -164,6 +172,7 @@ export function RoomExperience(props: RoomExperienceProps) {
     // The M2 panels' chunks come with the zones': once the room is open, or at once for a deep link into one
     const zonesWanted = useZonesWanted();
     const tier = useRoomStore((state) => state.tier);
+    const isPhone = useRoomStore((state) => state.isPhone);
     const touchAction = useRoomStore(selectTouchAction);
     // Until the shutter is up (and the intro over), the HUD is invisible: keep it out of the tab order too
     const hudLive = useRoomStore((state) => state.ready && state.introDone);
@@ -190,6 +199,8 @@ export function RoomExperience(props: RoomExperienceProps) {
             return;
         }
         store.setTier(lower, "context lost");
+        // This GPU couldn't hold the tier: the next visit or reload starts lower too
+        saveTier(store.renderer, lower);
         store.setContextLost(false);
         generationRef.current += 1;
         setGeneration(generationRef.current);
@@ -271,17 +282,30 @@ export function RoomExperience(props: RoomExperienceProps) {
             reducedMotion: readReducedMotion(),
             debug: setup.debug,
             route: parseRoomUrl(window.location.search),
+            bake: setup.bake,
         });
+        // The baked room's loaders, before the canvas exists: the transcoder starts downloading now
+        if (selectBaked(useRoomStore.getState())) bootBakeLoaders(setup.isPhone);
         html.classList.add("room-active");
         const stopHistory = syncHistory();
         return () => {
             // History first, so the reset below doesn't write an overview entry on the way out
             stopHistory();
             html.classList.remove("room-active");
+            // The lightbox keeps its own store: close it too, or it's back open (and covered by
+            // the inert HUD wrapper until the room loads) on the next visit
+            usePosterLightbox.setState({ index: null });
             useRoomStore.getState().reset();
             resetRoomData();
+            // The baked room is kept across canvas remounts, not across visits to the room
+            disposeBake();
         };
     }, []);
+
+    // ── The texture cache's budget follows the tier (lib/room/tier textureBudgetBytes) ──
+    useEffect(() => {
+        textureCache.setBudget(textureBudgetBytes(tier, isPhone));
+    }, [tier, isPhone]);
 
     // ── The M2 zones' data, once the shutter is up (or straight away for a deep link into one) ──
     useEffect(() => {
@@ -407,9 +431,14 @@ export function RoomExperience(props: RoomExperienceProps) {
                     <>
                         <div className="contents" inert={!hudLive}>
                             <RoomHud onBack={back} onExit={onExit} />
+                            {/* Phones: the stations along the bottom (a rail down the right held sideways), with the player's disc */}
+                            <StationDock />
+                            <OutNowToast />
                             <RoomMap />
                             <ReleaseCard />
                             <StereoPanel />
+                            {/* A piece clicked on the poster walls (scene/Shell), or "On the walls" in the room map */}
+                            <PosterLightbox />
                             {/* M2: each shows itself from its store selector (selectGarmentPanelOpen …); one boundary each, so a chunk still on its way hides only its own panel */}
                             {zonesWanted && (
                                 <>
@@ -434,6 +463,8 @@ export function RoomExperience(props: RoomExperienceProps) {
                                 </>
                             )}
                         </div>
+                        {/* Touch: swipe sideways between stations, down for Back (its stickers draw over the room) */}
+                        <StationSwipe layer={layerRef} onBack={back} />
                         <ShutterLoader />
                         <LiveRegion />
                         <DebugOverlay />

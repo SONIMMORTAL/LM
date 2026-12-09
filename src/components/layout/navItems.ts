@@ -45,10 +45,17 @@ function within(pathname: string, base: string): boolean {
     return pathname === base || pathname.startsWith(`${base}/`);
 }
 
-/** Strips the query, the hash and a trailing slash, so "/shop/?a=1" reads as "/shop" */
+/**
+ * Strips the query, the hash and a trailing slash, so "/shop/?a=1" reads as "/shop". "/index"
+ * is the room too: when Vercel regenerates "/" in the background (its revalidate), the page is
+ * rendered as "/index" and the browser's router starts from that, so usePathname() says
+ * "/index" on the live site until the first navigation. Read as an inner page, that drew the
+ * shared header and footer over and under the room (the phone "double header").
+ */
 export function normalizePath(pathname: string | null | undefined): string {
     const path = (pathname ?? "/").split(/[?#]/)[0] || "/";
-    return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+    const trimmed = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+    return trimmed === "/index" ? ROOM_HREF : trimmed;
 }
 
 /**

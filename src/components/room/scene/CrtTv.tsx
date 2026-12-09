@@ -19,8 +19,8 @@ import {
 import { CRT, CRT_ORIGIN, DVD_TOWER, ZONE_BOXES, boxCentre, crtScreenCorners, crtToWorld } from "@/lib/room/stations";
 import type { QualityTier } from "@/lib/room/tier";
 import { createCrtScreenMaterial } from "../materials/crtScreen";
-import { selectVideo, useRoomStore } from "../store";
-import { createScreenCanvas, drawCrtDecals, drawInputScreen, drawMenuScreen, drawSpillTexture } from "../textures/crt-canvas";
+import { selectBaked, selectBakedPart, selectVideo, useRoomStore } from "../store";
+import { createScreenCanvas, crtDecalSheet, drawInputScreen, drawMenuScreen, drawSpillTexture, holdCrtDecals, repaintCrtDecalsWithFonts } from "../textures/crt-canvas";
 import { loadThumbnail } from "../textures/dvd-atlas";
 import { averageColor, whenInsertFontsReady } from "../textures/insert-canvas";
 import { addCrtSet, addTvStand, cornerShade, decalGeometry, poolGeometry, screenGlassGeometry, type DecalState } from "./CrtParts";
@@ -114,15 +114,18 @@ export function CrtTv() {
               : "static";
 
     // ── The set, the stand and the tower's base: one baked draw call ─────────
+    // (the baked room's glb draws them: crt.set-and-stand)
+    const bakedSet = useRoomStore(selectBakedPart("crt.set-and-stand"));
     const shell = useMemo(() => {
+        if (bakedSet) return null;
         const parts = new PartBuilder();
         addCrtSet(parts, TV_FRAME);
         addTvStand(parts, TV_FRAME);
         addTowerBase(parts, new Matrix4().makeRotationY(DVD_TOWER.yaw).setPosition(DVD_TOWER.base[0], 0, DVD_TOWER.base[2]));
         return parts.build(cornerShade(tier));
-    }, [tier]);
+    }, [tier, bakedSet]);
     const shellMaterial = useMemo(() => createShellMaterial(tier), [tier]);
-    useEffect(() => () => shell.dispose(), [shell]);
+    useEffect(() => () => shell?.dispose(), [shell]);
     useEffect(() => () => shellMaterial.dispose(), [shellMaterial]);
 
     // ── Glass, decals, the floor spill ──────────────────────────────────────
@@ -130,8 +133,9 @@ export function CrtTv() {
         const glass = screenGlassGeometry(tier === "low" ? 16 : 24, tier === "low" ? 12 : 18);
         const screen = createCrtScreenMaterial();
         const picture = createScreenCanvas(tier === "low");
+        // The decal sheet is shared with the DVD tower's badge: held below, never disposed here
         const decalMaterial = new MeshBasicMaterial({
-            map: drawCrtDecals(),
+            map: crtDecalSheet(),
             transparent: true,
             depthWrite: false,
             toneMapped: false,
@@ -139,11 +143,17 @@ export function CrtTv() {
             polygonOffsetFactor: -2,
             polygonOffsetUnits: -2,
         });
-        const spillMap = drawSpillTexture();
-        const spill = poolGeometry([0, -CRT.standTop + 0.004, 0.86], [1.5, 1.15]);
-        spill.applyMatrix4(TV_FRAME);
-        const spillMaterial = new MeshBasicMaterial({
-            map: spillMap,
+        return { glass, screen, picture, decalMaterial };
+    }, [tier]);
+    // The light the picture throws on the floor: the baked room has the CRT's steady spill in its lightmap
+    const bakedSpill = useRoomStore(selectBaked);
+    const spill = useMemo(() => {
+        if (bakedSpill) return null;
+        const map = drawSpillTexture();
+        const geometry = poolGeometry([0, -CRT.standTop + 0.004, 0.86], [1.5, 1.15]);
+        geometry.applyMatrix4(TV_FRAME);
+        const material = new MeshBasicMaterial({
+            map,
             color: STATIC_TINT.clone(),
             transparent: true,
             depthWrite: false,
@@ -151,33 +161,34 @@ export function CrtTv() {
             toneMapped: false,
             opacity: 0,
         });
-        return { glass, screen, picture, decalMaterial, spillMap, spill, spillMaterial };
-    }, [tier]);
+        return { map, geometry, material };
+    }, [bakedSpill]);
+    useEffect(
+        () => () => {
+            spill?.map.dispose();
+            spill?.geometry.dispose();
+            spill?.material.dispose();
+        },
+        [spill]
+    );
     useEffect(
         () => () => {
             assets.glass.dispose();
             assets.screen.dispose();
             assets.picture.texture.dispose();
-            // The sheet drawn once the fonts were in replaced the first one (see below)
-            assets.decalMaterial.map?.dispose();
             assets.decalMaterial.dispose();
-            assets.spillMap.dispose();
-            assets.spill.dispose();
-            assets.spillMaterial.dispose();
         },
         [assets]
     );
 
-    // The printing waits for the site's fonts (Bebas Neue, Inter); redraw once they're in
+    useEffect(() => holdCrtDecals(assets.decalMaterial, invalidate), [assets, invalidate]);
+
+    // The printing waits for the site's fonts (Bebas Neue, Inter); paint it again once they're in
     useEffect(() => {
         let alive = true;
         void whenInsertFontsReady().then(() => {
             if (!alive) return;
-            const fresh = drawCrtDecals();
-            const old = assets.decalMaterial.map;
-            assets.decalMaterial.map = fresh;
-            assets.decalMaterial.needsUpdate = true;
-            old?.dispose();
+            repaintCrtDecalsWithFonts();
             invalidate();
         });
         return () => {
@@ -334,8 +345,10 @@ export function CrtTv() {
 
         // The light the picture throws on the floor
         const lit = shown === "off" ? 0 : m.power;
-        assets.spillMaterial.opacity = lit * (shown === "static" ? 0.07 : 0.11);
-        assets.spillMaterial.color.copy(shown === "menu" || shown === "poster" ? spillTint.current : STATIC_TINT);
+        if (spill) {
+            spill.material.opacity = lit * (shown === "static" ? 0.07 : 0.11);
+            spill.material.color.copy(shown === "menu" || shown === "poster" ? spillTint.current : STATIC_TINT);
+        }
 
         if (animating) invalidate();
         setContinuous("crt", animating);
@@ -401,7 +414,7 @@ export function CrtTv() {
     const box = ZONE_BOXES.tv;
     return (
         <>
-            <mesh geometry={shell} material={shellMaterial} raycast={noRaycast} />
+            {shell && <mesh geometry={shell} material={shellMaterial} raycast={noRaycast} />}
             <mesh
                 geometry={assets.glass}
                 material={assets.screen}
@@ -410,7 +423,7 @@ export function CrtTv() {
                 onClick={corner ? onScreenClick : undefined}
             />
             <mesh geometry={decals} material={assets.decalMaterial} raycast={noRaycast} renderOrder={1} />
-            <mesh geometry={assets.spill} material={assets.spillMaterial} raycast={noRaycast} renderOrder={2} visible={mode !== "off"} />
+            {spill && <mesh geometry={spill.geometry} material={spill.material} raycast={noRaycast} renderOrder={2} visible={mode !== "off"} />}
             {!corner && (
                 <Hotspot
                     id="tv"

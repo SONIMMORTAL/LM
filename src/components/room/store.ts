@@ -31,7 +31,7 @@ import {
     type RoomMerch,
     type RoomRackResponse,
 } from "@/lib/room/rack";
-import type { ShotRequest, StationId, SubShot, ZoneId } from "@/lib/room/stations";
+import { ringNeighbour, type ShotRequest, type StationId, type SubShot, type Vec3, type ZoneId } from "@/lib/room/stations";
 import type { QualityChoice, QualityTier } from "@/lib/room/tier";
 import { stationForView, type RoomRoute, type RoomView } from "@/lib/room/url";
 import { videoById, type RoomVideo, type VideoFilter } from "@/lib/room/videos";
@@ -65,13 +65,23 @@ export type InspectPhase = "none" | "lifting" | "held" | "open";
 /** DOM dialogs over the canvas. While one is up the canvas stops rendering */
 export type Overlay =
     | { kind: "buy-release"; id: ReleaseId }
-    | { kind: "buy-album"; album: { name: string; artist: string; cover: string; price: number } };
+    | { kind: "buy-album"; album: { name: string; artist: string; cover: string; price: number } }
+    /** The poster walls' click-to-view box (hud/PosterLightbox sets and clears it) */
+    | { kind: "posters" };
 
 /** Why rendering is paused: the tab, the stage scrolled away, or a DOM video covering the TV */
 export type PauseReason = "hidden" | "offscreen" | "video";
 
 /** Data fetched after the room opens */
 export type DataStatus = "idle" | "loading" | "ready" | "error";
+
+/**
+ * The "out now" toast for the newest release (the counter display's first item): "waiting"
+ * until the visitor first stands at the overview with the room up, "showing" from then until
+ * they dismiss it, play it or open it ("done"). It's shown once a browser session
+ * (sessionStorage), and only while nothing else is open (selectOutNowVisible).
+ */
+export type OutNowPhase = "waiting" | "showing" | "done";
 
 export interface PlayerMirror {
     isPlaying: boolean;
@@ -129,6 +139,31 @@ export interface MagState {
     readerOpen: boolean;
 }
 
+/**
+ * The baked lighting (components/room/bake): what every part the glb replaces draws. "live" is
+ * today's room exactly. ?bake=0, a load/decode/patch failure, an unsupported device or a slow
+ * first frame make it "live" for the rest of the visit (fallBackToLive); it never goes back.
+ */
+export interface BakeState {
+    /** false with ?bake=0 */
+    wanted: boolean;
+    mode: "baked" | "live";
+    status: "off" | "loading" | "first-frame" | "upgrading" | "upgraded" | "failed";
+    /** Why live, or what failed (debug overlay) */
+    reason: string;
+    /** Export names drawn live while baked (a part whose live data no longer matches the export: the crate box) */
+    liveParts: string[];
+    /** Bumped when baked textures swap (the crate flaps follow it) */
+    version: number;
+}
+
+/** ?debug=room only: a camera pose set by QA (__roomBake.pose) */
+export interface DebugPose {
+    position: Vec3;
+    target: Vec3;
+    fov: number;
+}
+
 export interface RoomSetup {
     items: CrateItem[];
     tracks: RoomTrack[];
@@ -146,6 +181,8 @@ export interface RoomSetup {
     debug: boolean;
     /** The deep link the visit arrived on */
     route: RoomRoute;
+    /** Draw the baked lighting (false with ?bake=0) */
+    bake: boolean;
 }
 
 export interface RoomState {
@@ -232,10 +269,27 @@ export interface RoomState {
     /** Idle long enough that ambient loops froze (attention sleep) */
     asleep: boolean;
     sfxMuted: boolean;
+    /** The visitor's haptics switch (Android: a tick per dock stop and swipe line, a buzz on arrival) */
+    haptics: boolean;
+
+    // ── Phone movement ────────────────────────────────────────────
+    /**
+     * The station a swipe on the room is pulling toward, once it has gone far enough to show
+     * its sticker (10% of the screen); null otherwise. The drag's continuous progress is in
+     * stationDrag, outside the store
+     */
+    swipeTarget: ZoneId | null;
+    /** The out-now toast (OutNowPhase) */
+    outNow: OutNowPhase;
 
     // ── Accessibility ─────────────────────────────────────────────
     /** The live region's text; `key` changes so a repeat is read again */
     announcement: { text: string; key: number };
+
+    // ── Baked lighting ────────────────────────────────────────────
+    bake: BakeState;
+    /** ?debug=room only: the camera held at a QA pose (CameraRig) */
+    debugPose: DebugPose | null;
 
     // ── Actions ───────────────────────────────────────────────────
     init: (setup: RoomSetup) => void;
@@ -244,6 +298,8 @@ export interface RoomState {
     enter: () => void;
     /** Glide to a station, putting any lifted item back and closing what belongs to other zones */
     goTo: (station: StationId) => void;
+    /** Walk `delta` stops round the ring (lib/room/stations RING_ORDER): `[` and `]`, the swipes */
+    stepStation: (delta: number) => void;
     /** Show the crate item at `index` (clamped) */
     browseCrate: (index: number) => void;
     stepCrate: (delta: number) => void;
@@ -334,11 +390,29 @@ export interface RoomState {
     setPortrait: (portrait: boolean) => void;
     setReducedMotion: (reduced: boolean) => void;
     toggleSfx: () => void;
+    setHaptics: (on: boolean) => void;
+    setSwipeTarget: (target: ZoneId | null) => void;
+    /** waiting → showing, once a session (the newest release's slug goes into sessionStorage) */
+    showOutNow: () => void;
+    /** Dismissed, played or opened: gone for this visit */
+    dismissOutNow: () => void;
     announce: (text: string) => void;
+
+    // Baked lighting
+    /** Ignored once live (a late arrival after a fallback changes nothing) */
+    setBakeStatus: (status: BakeState["status"], reason?: string) => void;
+    /** mode "live", status "failed"; never back to baked this visit */
+    fallBackToLive: (reason: string) => void;
+    setBakePartLive: (name: string) => void;
+    bumpBakeVersion: () => void;
+    setDebugPose: (pose: DebugPose | null) => void;
 }
 
 const SFX_KEY = "loaf_room_sfx";
 const DISCS_KEY = "loaf_room_discs";
+const HAPTICS_KEY = "loaf_room_haptics";
+/** sessionStorage: the slug of the release whose out-now toast this tab has already shown */
+const OUT_NOW_KEY = "loaf_room_out_now";
 
 type FunctionKeys<T> = { [K in keyof T]: T[K] extends (...args: never[]) => unknown ? K : never }[keyof T];
 /** The state without its actions */
@@ -405,7 +479,12 @@ const INITIAL: Data = {
     renderPaused: false,
     asleep: false,
     sfxMuted: false,
+    haptics: true,
+    swipeTarget: null,
+    outNow: "waiting",
     announcement: { text: "", key: 0 },
+    bake: { wanted: true, mode: "live", status: "off", reason: "", liveParts: [], version: 0 },
+    debugPose: null,
 };
 
 /** The last rail computed, so `rail` keeps its identity until its inputs change */
@@ -471,6 +550,27 @@ function writeStorage(key: string, value: string): void {
     }
 }
 
+function readSession(key: string): string | null {
+    try {
+        return sessionStorage.getItem(key);
+    } catch {
+        return null;
+    }
+}
+
+function writeSession(key: string, value: string): void {
+    try {
+        sessionStorage.setItem(key, value);
+    } catch {
+        /* private mode: it may show again on the next load */
+    }
+}
+
+/** The release the out-now toast is for: the counter display's first, the newest */
+export function outNowSlug(items: ReadonlyArray<CrateItem>): string | null {
+    return newReleases(items)[0]?.item.slug ?? null;
+}
+
 function readDiscs(): string[] {
     try {
         const parsed: unknown = JSON.parse(readStorage(DISCS_KEY) ?? "[]");
@@ -531,15 +631,23 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
         ...INITIAL,
 
         init: (setup) => {
-            const { route, videos, ...rest } = setup;
+            const { route, videos, bake, ...rest } = setup;
             set({
                 ...INITIAL,
                 ...rest,
+                bake: bake
+                    ? { wanted: true, mode: "baked", status: "loading", reason: "", liveParts: [], version: 0 }
+                    : { wanted: false, mode: "live", status: "off", reason: "?bake=0", liveParts: [], version: 0 },
                 tapeTracklists: setup.tapeTracklists ?? {},
                 magazine: buildMagazine({ tracks: setup.tracks }),
                 videos: videos ?? [],
                 sfxMuted: readStorage(SFX_KEY) === "0",
+                haptics: readStorage(HAPTICS_KEY) !== "0",
                 discs: readDiscs(),
+                outNow: (() => {
+                    const slug = outNowSlug(setup.items);
+                    return !slug || readSession(OUT_NOW_KEY) === slug ? "done" : "waiting";
+                })(),
             });
             // A deep link starts at its zone; a plain visit waits at the shutter for enter()
             if (route.view) get().applyRoute(route);
@@ -558,9 +666,16 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
                 lastInspectSlug: state.inspectSlug ?? state.lastInspectSlug,
                 inspectPhase: "none",
                 hoveredId: null,
+                swipeTarget: null,
                 asleep: false,
                 ...leaveZones(state, station),
             })),
+
+        stepStation: (delta) => {
+            const state = get();
+            if (state.station === "entrance" || delta === 0) return;
+            state.goTo(ringNeighbour(state.station, delta));
+        },
 
         browseCrate: (index) => set((state) => ({ crateIndex: clampIndex(index, state.items.length), asleep: false })),
 
@@ -1010,11 +1125,66 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
             set({ sfxMuted });
         },
 
+        setHaptics: (haptics) => {
+            writeStorage(HAPTICS_KEY, haptics ? "1" : "0");
+            set({ haptics });
+        },
+
+        setSwipeTarget: (swipeTarget) => {
+            if (get().swipeTarget !== swipeTarget) set({ swipeTarget });
+        },
+
+        showOutNow: () => {
+            const state = get();
+            const slug = outNowSlug(state.items);
+            if (state.outNow !== "waiting" || !slug) return;
+            writeSession(OUT_NOW_KEY, slug);
+            set({ outNow: "showing" });
+        },
+
+        dismissOutNow: () => {
+            if (get().outNow !== "done") set({ outNow: "done" });
+        },
+
         announce: (text) => set((state) => ({ announcement: { text, key: state.announcement.key + 1 } })),
+
+        setBakeStatus: (status, reason) => {
+            const { bake } = get();
+            if (bake.mode !== "baked") return;
+            if (bake.status === status && (reason === undefined || reason === bake.reason)) return;
+            set({ bake: { ...bake, status, reason: reason ?? bake.reason } });
+        },
+        fallBackToLive: (reason) => {
+            const { bake } = get();
+            if (bake.mode === "live") return;
+            console.warn("[room] baked lighting off:", reason);
+            set({ bake: { ...bake, mode: "live", status: "failed", reason } });
+        },
+        setBakePartLive: (name) => {
+            const { bake } = get();
+            if (bake.liveParts.includes(name)) return;
+            set({ bake: { ...bake, liveParts: [...bake.liveParts, name] } });
+        },
+        bumpBakeVersion: () => set((state) => ({ bake: { ...state.bake, version: state.bake.version + 1 } })),
+        setDebugPose: (debugPose) => set({ debugPose }),
     };
 });
 
 // ── Selectors ──────────────────────────────────────────────────────────────────
+
+/** The baked lighting is drawn (not ?bake=0, not fallen back) */
+export const selectBaked = (state: RoomState) => state.bake.mode === "baked";
+
+/**
+ * The bake as the film-look decision sees it: baked, or wanted and the room not open yet. A
+ * fallback during the first load (a slow first frame) must not flip the film look, which
+ * rebuilds the canvas (a new context, a new Readiness) while the gate's clock runs; once the
+ * room is open the decision follows the real mode, as a Quality-menu switch would.
+ */
+export const selectFilmBaked = (state: RoomState) => state.bake.mode === "baked" || (state.bake.wanted && !state.ready);
+
+/** A replaced part draws from the glb: baked, and not one of the parts sent back to live */
+export const selectBakedPart = (name: string) => (state: RoomState) => state.bake.mode === "baked" && !state.bake.liveParts.includes(name);
 
 /** The deep link for where the visitor is now */
 export function selectRoute(state: RoomState): RoomRoute {
@@ -1110,12 +1280,105 @@ export function selectTouchAction(state: RoomState): "none" | "pan-y" {
     return "none";
 }
 
+// ── Who owns a drag on the room (the one rule the swipes and the zones' own drags share) ──
+
 /**
- * Whether the station has anything animating on its own in view: the tubes and the neon from
- * the overview, the stereo's EQ and LCD, the TV's static or loop (Mid and High; Low's TV shows
- * a still). At the counter display, the rack, the accessory wall and the table (book and
- * magazine included) nothing moves by itself, so the ambient clock stays off there and the
- * room draws only on change.
+ * What a one-finger drag on the room does right now:
+ *  - `sideways`: "stations" walks the ring (StationSwipe: the camera follows the finger, past
+ *    22% of the screen or a flick it walks there); "zone" leaves it to the zone's own drag
+ *    (flipping the crate, turning a held item, sliding the rack's rail, turning a garment, the
+ *    DVD tower, turning the book's or the magazine's pages), so there the dock changes
+ *    station; "none" while nothing should move (the shutter, a dialog, a video playing)
+ *  - `down`: a swipe down goes Back (store.back). Not where the zone's drag uses up and down
+ *    too (a held item tilts, a page peels), nor at the overview, which has nowhere to go back to
+ * The zones' gesture handlers check the same focus modes when a drag starts, so a drag is
+ * never claimed by both.
+ */
+export interface DragOwner {
+    sideways: "stations" | "zone" | "none";
+    down: boolean;
+}
+
+const ZONE_DRAGS: ReadonlySet<FocusMode> = new Set<FocusMode>(["crate", "inspect", "rack", "garment", "tower", "book", "mag"]);
+const VERTICAL_DRAGS: ReadonlySet<FocusMode> = new Set<FocusMode>(["inspect", "book", "mag"]);
+
+export function selectDragOwner(state: RoomState): DragOwner {
+    const blocked = !state.ready || !state.introDone || state.station === "entrance" || state.overlay !== null || state.cartOpen || state.renderPaused;
+    if (blocked || (state.station === "tv" && state.tv.playing)) return { sideways: "none", down: false };
+    const down = state.station !== "overview" && !VERTICAL_DRAGS.has(state.focus);
+    return { sideways: ZONE_DRAGS.has(state.focus) ? "zone" : "stations", down };
+}
+
+/**
+ * A swipe between stations in progress, outside the store because it changes on every pointer
+ * move: StationSwipe writes it, CameraRig reads it each frame (the camera follows the finger
+ * from `from`'s shot toward `to`'s by `progress`) and is told when it moves or ends. The
+ * discrete part the HUD shows (which station the sticker names) is store.swipeTarget.
+ */
+export interface StationDrag {
+    active: boolean;
+    from: StationId;
+    to: ZoneId | null;
+    /** 0…1: how far toward `to` the camera should be */
+    progress: number;
+}
+
+export type StationDragEvent = "move" | "commit" | "cancel";
+
+export const stationDrag: StationDrag = { active: false, from: "overview", to: null, progress: 0 };
+const stationDragListeners = new Set<(event: StationDragEvent) => void>();
+
+/** CameraRig listens: "move" asks for a frame, "cancel" springs back to the station, "commit" leaves it to goTo's glide */
+export function onStationDrag(listener: (event: StationDragEvent) => void): () => void {
+    stationDragListeners.add(listener);
+    return () => stationDragListeners.delete(listener);
+}
+
+/** The finger moved: follow it from `from` toward `to` (null: back to `from`) */
+export function moveStationDrag(from: StationId, to: ZoneId | null, progress: number): void {
+    stationDrag.active = true;
+    stationDrag.from = from;
+    stationDrag.to = to;
+    stationDrag.progress = Math.min(1, Math.max(0, progress));
+    stationDragListeners.forEach((listener) => listener("move"));
+}
+
+/** The finger lifted: walk there (`commit`, then call goTo) or spring back */
+export function endStationDrag(commit: boolean): void {
+    if (!stationDrag.active) return;
+    stationDrag.active = false;
+    stationDrag.to = null;
+    stationDrag.progress = 0;
+    stationDragListeners.forEach((listener) => listener(commit ? "commit" : "cancel"));
+}
+
+// ── The out-now toast ──────────────────────────────────────────────────────────
+
+/**
+ * Whether the out-now toast is on screen: while it's "showing", at the overview with the room
+ * up and nothing over it (no lifted item, panel, sheet, purchase modal or the bag). The zones
+ * all open a panel or a sheet, so the overview is the only place it can sit without covering one
+ */
+export function selectOutNowVisible(state: RoomState): boolean {
+    return (
+        state.outNow === "showing" &&
+        state.ready &&
+        state.introDone &&
+        state.station === "overview" &&
+        state.inspectSlug === null &&
+        state.overlay === null &&
+        !state.cartOpen &&
+        !state.contextLost
+    );
+}
+
+/**
+ * Whether the station has anything animating on its own in view: the flickering tubes and the
+ * bulb from the overview (the wall screen's clip asks for its own frames, StereoScreen), the
+ * stereo's EQ and LCD, the TV's static or loop (Mid and High; Low's TV shows a still). At the
+ * counter display, the rack, the accessory wall and the table (book and magazine included)
+ * nothing moves by itself, so the ambient clock stays off there and the room draws only on
+ * change.
  */
 function ambientStation(state: RoomState): boolean {
     switch (state.station) {

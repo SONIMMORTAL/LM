@@ -26,14 +26,14 @@ export interface TierInputs {
     saveData: boolean;
     /** navigator.connection.effectiveType is 2g or 3g */
     slowNetwork?: boolean;
-    /** How many loads in a row this session died before the room settled (crash guard) */
+    /** How many loads in a row this session the browser killed: before the room settled, or while it was on screen (crash guard) */
     crashCount: number;
     /** WEBGL_debug_renderer_info's unmasked renderer, when the browser gives it */
     renderer: string | null;
     deviceMemory?: number | null;
     cores?: number | null;
     isPhone: boolean;
-    /** The tier this renderer settled on last visit (localStorage loaf_room_tier) */
+    /** The tier saved for this renderer (localStorage loaf_room_tier): where the runtime monitor, a context loss or the crash guard stepped down to, or the visitor's pick in the Quality menu */
     saved?: QualityTier | null;
     /** The visitor's own choice: the Quality menu or ?quality= */
     override?: QualityChoice | null;
@@ -235,7 +235,7 @@ export function ambientFps(tier: QualityTier, isPhone: boolean): number {
     return isPhone ? budget.ambientFpsPhone : budget.ambientFps;
 }
 
-/** localStorage: the tier the runtime monitor settled on, for this GPU */
+/** localStorage: the tier this GPU last stepped down to or the visitor picked (components/room/saved-tier) */
 export const SAVED_TIER_KEY = "loaf_room_tier";
 
 /** The DPR ceilings the runtime monitor stepped down to, saved with the tier they belong to */

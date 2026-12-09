@@ -1,8 +1,14 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 import { galleryPrints, type GalleryPrint } from '../src/components/gallery/prints.ts';
+import { STATIC_IMAGE_WIDTHS, staticImagePath } from '../src/components/room/textures/static-images.ts';
 import {
+    LANDSCAPE_RATIO,
     MAX_CURL,
+    ROOM_EXCLUDED_PRINTS,
     bendPoint,
     buildBlackBook,
     clampSpread,
@@ -10,6 +16,7 @@ import {
     isLandscape,
     pageCurl,
     printSpreads,
+    roomBookPrints,
     settleTurn,
     spreadForPage,
     spreadForPrint,
@@ -18,15 +25,30 @@ import {
     stackThickness,
 } from '../src/lib/room/blackbook.ts';
 
+const require = createRequire(import.meta.url);
+const sharp = require('sharp');
+const ROOT = path.resolve(import.meta.dirname, '..');
+const PUBLIC = path.join(ROOT, 'public');
+
 const book = buildBlackBook();
 
 const print = (id: string, width: number, height: number): GalleryPrint => ({ id, src: `/gallery/${id}.jpg`, alt: id, caption: id, width, height, blur: '' });
 
 describe('the black book', () => {
-    test('every gallery print is in it once, in the gallery\'s order apart from gap-filling', () => {
-        assert.equal(book.prints.length, galleryPrints.length);
-        assert.deepEqual(new Set(book.prints.map((p) => p.id)), new Set(galleryPrints.map((p) => p.id)));
-        for (const p of galleryPrints) assert.ok(spreadForPrint(book, p.id) > 0, p.id);
+    test('every gallery print the room keeps is in it once, in the gallery\'s order apart from gap-filling', () => {
+        const kept = galleryPrints.filter((p) => !ROOM_EXCLUDED_PRINTS.has(p.id));
+        assert.ok(kept.length >= 6, `${kept.length} prints`);
+        assert.equal(book.prints.length, kept.length);
+        assert.deepEqual(new Set(book.prints.map((p) => p.id)), new Set(kept.map((p) => p.id)));
+        for (const p of kept) assert.ok(spreadForPrint(book, p.id) > 0, p.id);
+    });
+
+    test('the prints the room leaves out (other companies\' art, artists with no permission on record) are not in it', () => {
+        for (const id of ROOM_EXCLUDED_PRINTS) {
+            assert.ok(galleryPrints.some((p) => p.id === id), `${id} is a gallery print`);
+            assert.ok(!book.prints.some((p) => p.id === id), `${id} is left out`);
+            assert.equal(spreadForPrint(book, id), -1, `${id} has no spread`);
+        }
     });
 
     test('boards and endpapers where a real book has them; an even number of pages', () => {
@@ -53,6 +75,16 @@ describe('the black book', () => {
             }
             if (page.kind === 'print') assert.ok(page.print && !isLandscape(page.print));
         }
+    });
+
+    test('no print in the book is within a crop of the landscape limit, and the only blank page is the last one', () => {
+        // A print a few pixels either side of LANDSCAPE_RATIO flips between a page and a spread
+        // with the next crop: keep them clear of it
+        for (const p of roomBookPrints) {
+            const ratio = p.width / p.height;
+            assert.ok(Math.abs(ratio - LANDSCAPE_RATIO) > 0.02, `${p.id}: ${ratio.toFixed(3)} is within 0.02 of ${LANDSCAPE_RATIO}`);
+        }
+        for (const page of book.pages) if (page.kind === 'blank') assert.equal(spreadForPage(page.index), book.spreads - 2, `blank page ${page.index} is mid-book`);
     });
 
     test('a landscape print after a left page pulls the next portrait forward, or leaves a blank', () => {
@@ -97,6 +129,107 @@ describe('the black book', () => {
             assert.ok(Math.abs(left + right - paper) < 1e-12);
             assert.ok(left >= previous);
             previous = left;
+        }
+    });
+});
+
+/** A 64-bit difference hash of a picture as 16 hex digits: near-identical for a resized, recompressed or slightly cropped copy */
+async function dHash(file: string): Promise<string> {
+    const data: Buffer = await sharp(file).rotate().greyscale().resize(9, 8, { fit: 'fill' }).raw().toBuffer();
+    let hex = '';
+    for (let i = 0; i < 64; i += 4) {
+        let nibble = 0;
+        for (let b = i; b < i + 4; b++) {
+            const [y, x] = [Math.floor(b / 8), b % 8];
+            nibble = (nibble << 1) | (data[y * 9 + x] > data[y * 9 + x + 1] ? 1 : 0);
+        }
+        hex += nibble.toString(16);
+    }
+    return hex;
+}
+
+function hamming(a: string, b: string): number {
+    let bits = 0;
+    for (let i = 0; i < a.length; i++) for (let v = parseInt(a[i], 16) ^ parseInt(b[i], 16); v; v >>= 1) bits += v & 1;
+    return bits;
+}
+
+/** The pictures the owner supplied on 2026-12-08 for the black book that went in */
+const ADDED_2026_12_08 = [
+    'blackbook-spray-character',
+    'loaf-muzik-truck',
+    'loaf-muzik-truck-face',
+    'abandoned-building',
+    'rooftop-razor-wire',
+    'camo-letters-night',
+    'blackbook-crown-outlines',
+    'blackbook-marker-letters',
+];
+
+describe('the archive (components/gallery/prints)', () => {
+    test('every print\'s file is in public/gallery at the size listed: long edge ≤ 2000 px, sRGB, no metadata left', async () => {
+        assert.equal(new Set(galleryPrints.map((p) => p.id)).size, galleryPrints.length, 'ids are unique');
+        for (const p of galleryPrints) {
+            assert.equal(p.src, `/gallery/${p.id}.jpg`, p.id);
+            const file = path.join(PUBLIC, p.src);
+            assert.ok(fs.existsSync(file), `${p.id}: ${p.src}`);
+            const meta = await sharp(file).metadata();
+            assert.deepEqual([meta.width, meta.height], [p.width, p.height], `${p.id}: width and height match the file`);
+            assert.ok(Math.max(p.width, p.height) <= 2000, `${p.id}: long edge`);
+            assert.equal(meta.space, 'srgb', `${p.id}: sRGB`);
+            assert.equal(meta.orientation, undefined, `${p.id}: orientation baked in`);
+            for (const block of ['exif', 'icc', 'xmp', 'iptc'] as const) assert.equal(meta[block], undefined, `${p.id}: no ${block}`);
+            assert.ok(p.blur.startsWith('data:image/webp;base64,'), `${p.id}: blur is a webp data URI`);
+            const blur = await sharp(Buffer.from(p.blur.split(',')[1], 'base64')).metadata();
+            assert.equal(blur.width, 12, `${p.id}: blur is 12 px wide`);
+            assert.equal(blur.height, Math.round((12 * p.height) / p.width), `${p.id}: blur has the print's shape`);
+        }
+    });
+
+    test('the room has pre-sized copies of every print in the book', () => {
+        for (const p of roomBookPrints) {
+            const widths = STATIC_IMAGE_WIDTHS[p.src];
+            assert.ok(widths?.length, `${p.id}: in static-images.ts (run scripts/room/static-images.mts)`);
+            for (const width of widths) assert.ok(fs.existsSync(path.join(PUBLIC, staticImagePath(p.src, width))), `${p.id}: ${width} px copy`);
+        }
+    });
+
+    test('the owner\'s pictures of 2026-12-08 are in the book, a page each or across a spread', () => {
+        for (const id of ADDED_2026_12_08) {
+            const p = galleryPrints.find((entry) => entry.id === id);
+            assert.ok(p, `${id} is a gallery print`);
+            assert.ok(!ROOM_EXCLUDED_PRINTS.has(id), `${id} is not left out`);
+            assert.ok(spreadForPrint(book, id) > 0, `${id} has a spread`);
+            const pages = book.pages.filter((page) => page.print?.id === id).map((page) => page.kind);
+            assert.deepEqual(pages, isLandscape(p) ? ['spread-left', 'spread-right'] : ['print'], id);
+        }
+    });
+
+    test('the pictures of that delivery on hold are nowhere in the archive', async () => {
+        // On hold until the owner answers. Neither name nor picture may turn up in prints.ts or
+        // public/gallery; when the owner clears one, take it out of HELD. Each is caught by its
+        // look as well (a 64-bit difference hash), so a copy under another name is too: a resized
+        // or slightly cropped copy lands within 5–15 bits, the archive's prints 17 or more away
+        const HELD = [
+            { what: 'drawings on Priority Mail labels (whether to keep the USPS marks)', names: ['IMG_3400'], words: [/priority[\s-]?mail/i, /\busps\b/i, /postal/i], hash: '0d0e1f32333642e3' },
+            { what: 'page dedicated to the label, signed by an artist outside it (no permission on record)', names: ['IMG_3401'], words: [/to[\s-]shadow/i], hash: 'f0110d25108c9c16' },
+            { what: 'page signed by writers outside the label (no permission on record)', names: ['DB4E8232-492A-4860-9564-0FA656A8DA15', 'blackbook-new-year'], words: [], hash: '050121900ca22210' },
+        ];
+        const prints = fs.readFileSync(path.join(ROOT, 'src/components/gallery/prints.ts'), 'utf8');
+        const files = fs.readdirSync(path.join(PUBLIC, 'gallery'));
+        for (const { names, words } of HELD) {
+            for (const name of names) {
+                assert.ok(!prints.includes(name), `prints.ts names ${name}`);
+                assert.ok(!files.some((file) => file.includes(name)), `public/gallery holds ${name}`);
+            }
+            for (const word of words) {
+                assert.ok(!word.test(prints), `prints.ts mentions ${word}`);
+                assert.ok(!files.some((file) => word.test(file)), `public/gallery has a file named for ${word}`);
+            }
+        }
+        for (const file of files.filter((name) => /\.(jpe?g|png|webp)$/i.test(name))) {
+            const hash = await dHash(path.join(PUBLIC, 'gallery', file));
+            for (const { what, hash: held } of HELD) assert.ok(hamming(hash, held) > 16, `public/gallery/${file} looks like the held ${what}`);
         }
     });
 });
