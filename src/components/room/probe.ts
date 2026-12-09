@@ -7,6 +7,8 @@
  * phone layout is showing, and whether LoafIntro's film has finished.
  */
 
+import type { DeviceSignals } from "@/lib/room/device-class";
+
 export interface WebGLProbe {
     webgl2: boolean;
     /** WebGL2 works only with a major performance caveat (software rendering) */
@@ -90,6 +92,27 @@ export function readDeviceHints(): DeviceHints {
         slowNetwork: effectiveType === "slow-2g" || effectiveType === "2g" || effectiveType === "3g",
         deviceMemory: typeof nav.deviceMemory === "number" ? nav.deviceMemory : null,
         cores: typeof nav.hardwareConcurrency === "number" && nav.hardwareConcurrency > 0 ? nav.hardwareConcurrency : null,
+    };
+}
+
+/**
+ * What lib/room/device-class autoStartTier reads: the UA, touch points, the screen's CSS size
+ * (screen.*, which iOS keeps in portrait; not the viewport) and pixel ratio, the renderer and the
+ * Chromium memory and core hints.
+ */
+export function readDeviceSignals(renderer: string | null, hints: DeviceHints): DeviceSignals {
+    if (typeof window === "undefined") {
+        return { userAgent: "", maxTouchPoints: 0, screenW: 0, screenH: 0, devicePixelRatio: 1, renderer, deviceMemory: hints.deviceMemory, cores: hints.cores };
+    }
+    return {
+        userAgent: navigator.userAgent,
+        maxTouchPoints: navigator.maxTouchPoints || 0,
+        screenW: window.screen?.width || window.innerWidth,
+        screenH: window.screen?.height || window.innerHeight,
+        devicePixelRatio: window.devicePixelRatio || 1,
+        renderer,
+        deviceMemory: hints.deviceMemory,
+        cores: hints.cores,
     };
 }
 

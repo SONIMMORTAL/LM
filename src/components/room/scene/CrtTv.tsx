@@ -23,6 +23,7 @@ import { selectBaked, selectBakedPart, selectVideo, useRoomStore } from "../stor
 import { createScreenCanvas, crtDecalSheet, drawInputScreen, drawMenuScreen, drawSpillTexture, holdCrtDecals, repaintCrtDecalsWithFonts } from "../textures/crt-canvas";
 import { loadThumbnail } from "../textures/dvd-atlas";
 import { averageColor, whenInsertFontsReady } from "../textures/insert-canvas";
+import { useLateInsertFonts } from "./useLateInsertFonts";
 import { addCrtSet, addTvStand, cornerShade, decalGeometry, poolGeometry, screenGlassGeometry, type DecalState } from "./CrtParts";
 import { publishCrtScreenRect } from "./CrtScreenRect";
 import { addTowerBase } from "./DvdParts";
@@ -183,7 +184,9 @@ export function CrtTv() {
 
     useEffect(() => holdCrtDecals(assets.decalMaterial, invalidate), [assets, invalidate]);
 
-    // The printing waits for the site's fonts (Bebas Neue, Inter); paint it again once they're in
+    // The printing waits for the site's fonts (Bebas Neue, Inter); paint it again once they're
+    // in, and once more if they only arrive after the wait gave up (lateFonts)
+    const lateFonts = useLateInsertFonts();
     useEffect(() => {
         let alive = true;
         void whenInsertFontsReady().then(() => {
@@ -194,7 +197,7 @@ export function CrtTv() {
         return () => {
             alive = false;
         };
-    }, [assets, invalidate]);
+    }, [assets, invalidate, lateFonts]);
 
     const decalState: DecalState = { led: mode === "off" ? "red" : "green", vfd: playing ? "play" : "idle" };
     const decalKey = `${decalState.led}|${decalState.vfd}`;
@@ -236,7 +239,7 @@ export function CrtTv() {
         };
         // videoKey stands for `video`
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [assets, mode, videoKey, playing, count, invalidate]);
+    }, [assets, mode, videoKey, playing, count, invalidate, lateFonts]);
 
     // ── The idle loop: only while the corner is on screen, paused whenever nothing draws ──
     const loopRef = useRef<LoopVideo | null>(null);
@@ -247,6 +250,8 @@ export function CrtTv() {
         element.defaultMuted = true;
         element.loop = true;
         element.playsInline = true;
+        // Never offered to iOS Picture-in-Picture (as StereoScreen's loop): it's a texture, not a player
+        element.disablePictureInPicture = true;
         element.preload = "auto";
         element.setAttribute("muted", "");
         element.setAttribute("playsinline", "");

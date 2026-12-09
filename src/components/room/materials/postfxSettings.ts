@@ -16,7 +16,7 @@ import {
 /**
  * The film look's preference, beside the room store (which stays the room's own): the
  * visitor's choice (saved), whether this GPU can run it (the canvas checks), and the renderer
- * the Auto guard found too slow (saved). The HUD reads `useFilmLook` for a "Film look" toggle;
+ * the Auto guard found too slow (this visit only). The HUD reads `useFilmLook` for a "Film look" toggle;
  * the scene reads `useFilmLookActive` to mount the pipeline.
  */
 
@@ -26,7 +26,7 @@ interface FilmState {
     forced: FilmChoice | null;
     /** Half-float render targets: null until a canvas has checked */
     supported: boolean | null;
-    /** The renderer string Auto switched it off for */
+    /** The renderer string Auto switched it off for, this visit (never saved: see FILM_SLOW_KEY) */
     slowRenderer: string | null;
     setChoice: (choice: FilmChoice) => void;
     setSupported: (supported: boolean) => void;
@@ -64,18 +64,17 @@ export const useFilmStore = create<FilmState>()((set) => ({
     choice: (browser && parseFilmChoice(read(FILM_CHOICE_KEY))) || "auto",
     forced: browser ? readForced() : null,
     supported: null,
-    slowRenderer: browser ? read(FILM_SLOW_KEY) : null,
+    slowRenderer: null,
     setChoice: (choice) => {
         write(FILM_CHOICE_KEY, choice === "auto" ? null : choice);
         set({ choice, forced: null });
     },
     setSupported: (supported) => set({ supported }),
-    markSlow: (renderer) => {
-        const key = renderer ?? "";
-        write(FILM_SLOW_KEY, key);
-        set({ slowRenderer: key });
-    },
+    markSlow: (renderer) => set({ slowRenderer: renderer ?? "" }),
 }));
+
+// The guard used to save its verdict per renderer; a frame cap made it stick. Forget old ones
+if (browser) write(FILM_SLOW_KEY, null);
 
 function effectiveChoice(film: Pick<FilmState, "choice" | "forced">): FilmChoice {
     return film.forced ?? film.choice;

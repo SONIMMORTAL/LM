@@ -129,6 +129,37 @@ export function whenInsertFontsReady(): Promise<void> {
     return fontsReady;
 }
 
+/** The faces the prints draw with, as document.fonts load/check strings */
+function insertFaces(): string[] {
+    return [`64px ${displayFamily()}`, `400 32px ${bodyFamily()}`, `600 32px ${bodyFamily()}`];
+}
+
+/** Every face the prints draw with is loaded now (true where the browser can't tell) */
+export function insertFontsLoaded(): boolean {
+    if (typeof document === "undefined" || !document.fonts) return true;
+    try {
+        return insertFaces().every((face) => document.fonts.check(face));
+    } catch {
+        return true;
+    }
+}
+
+let fontsSettled: Promise<boolean> | null = null;
+
+/**
+ * Resolves once the faces have finished loading, however long that takes: true when they all
+ * loaded, false when one failed. For a paint that went ahead after whenInsertFontsReady's 1.5 s
+ * wait with the fallback face: paint again once this says true (useLateInsertFonts).
+ */
+export function whenInsertFontsSettled(): Promise<boolean> {
+    if (typeof document === "undefined" || !document.fonts) return Promise.resolve(true);
+    fontsSettled ??= Promise.all(insertFaces().map((face) => document.fonts.load(face))).then(
+        () => insertFontsLoaded(),
+        () => false
+    );
+    return fontsSettled;
+}
+
 function setFont(ctx: Ctx, size: number, family: string, weight = 400): void {
     ctx.font = `${weight} ${Math.max(1, Math.round(size * 10) / 10)}px ${family}`;
 }

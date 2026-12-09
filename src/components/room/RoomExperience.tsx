@@ -24,11 +24,11 @@ import { PurchaseModals } from "./hud/PurchaseModals";
 import { RoomErrorBoundary } from "./RoomErrorBoundary";
 import { disposeBake } from "./bake/baked-room";
 import { bootBakeLoaders } from "./bake/loaders";
-import { saveTier } from "./saved-tier";
 import { ensureMerch, ensureVideos, resetRoomData, staticVideoShelf } from "./data";
 import { attachRoomKeyboard } from "./keyboard";
 import { onState, requestState } from "./player-bridge";
-import { whenIntroFinished } from "./probe";
+import { noteTier } from "./crash-guard";
+import { visibleTimeout, whenIntroFinished } from "./probe";
 import { selectBaked, selectRoute, selectTouchAction, useRoomStore } from "./store";
 import { textureCache } from "./textures/texture-cache";
 import type { RoomExperienceProps } from "./types";
@@ -45,7 +45,7 @@ const BookPanel = lazy(() => import("./hud/BookPanel").then((m) => ({ default: m
 const MagazineReader = lazy(() => import("./hud/MagazineReader").then((m) => ({ default: m.MagazineReader })));
 const TablePanel = lazy(() => import("./hud/TablePanel").then((m) => ({ default: m.TablePanel })));
 
-/** A lost context gets this long to come back before the canvas remounts one tier lower */
+/** A lost context gets this long of visible time to come back before the canvas remounts one tier lower (this visit only) */
 const RESTORE_GRACE_MS = 3000;
 /** The third loss the browser didn't restore hands over to the poster room (RoomGate) */
 const LOSSES_BEFORE_EXIT = 3;
@@ -188,19 +188,20 @@ export function RoomExperience(props: RoomExperienceProps) {
     const lossesRef = useRef(0);
     /** When each recent loss happened, restored or not */
     const lossTimesRef = useRef<number[]>([]);
-    const restoreTimerRef = useRef<number | undefined>(undefined);
+    /** Cancels the grace timer (a visibleTimeout: only visible time counts) */
+    const cancelGraceRef = useRef<() => void>(() => {});
 
     const remountLower = () => {
-        window.clearTimeout(restoreTimerRef.current);
+        cancelGraceRef.current();
         const store = useRoomStore.getState();
-        const lower = stepDown(store.tier);
+        const from = store.tier;
+        const lower = stepDown(from);
         if (lower === "2d") {
             onExit("context-lost");
             return;
         }
-        store.setTier(lower, "context lost");
-        // This GPU couldn't hold the tier: the next visit or reload starts lower too
-        saveTier(store.renderer, lower);
+        // This visit only: the next visit starts at the device's default again
+        store.setTier(lower, `context fallback: lost at ${from}`);
         store.setContextLost(false);
         generationRef.current += 1;
         setGeneration(generationRef.current);
@@ -211,7 +212,7 @@ export function RoomExperience(props: RoomExperienceProps) {
     const lostForGood = () => {
         lossesRef.current += 1;
         if (lossesRef.current >= LOSSES_BEFORE_EXIT) {
-            window.clearTimeout(restoreTimerRef.current);
+            cancelGraceRef.current();
             onExit("context-lost");
         } else remountLower();
     };
@@ -219,24 +220,33 @@ export function RoomExperience(props: RoomExperienceProps) {
     const handleContextLost = (from: number) => {
         if (from !== generationRef.current) return;
         useRoomStore.getState().setContextLost(true);
-        window.clearTimeout(restoreTimerRef.current);
-        const now = performance.now();
-        lossTimesRef.current = [...lossTimesRef.current.filter((time) => now - time < FLAPPING_WINDOW_MS), now];
-        if (lossTimesRef.current.length >= FLAPPING_LOSSES) {
-            lossTimesRef.current = [];
-            lostForGood();
-            return;
+        cancelGraceRef.current();
+        // A loss that begins in the background (the browser reclaiming a hidden tab's GPU) is
+        // no verdict on this device: it only gets its grace once the tab is shown again
+        if (!document.hidden) {
+            const now = performance.now();
+            lossTimesRef.current = [...lossTimesRef.current.filter((time) => now - time < FLAPPING_WINDOW_MS), now];
+            if (lossTimesRef.current.length >= FLAPPING_LOSSES) {
+                lossTimesRef.current = [];
+                lostForGood();
+                return;
+            }
         }
-        restoreTimerRef.current = window.setTimeout(lostForGood, RESTORE_GRACE_MS);
+        cancelGraceRef.current = visibleTimeout(lostForGood, RESTORE_GRACE_MS);
     };
 
     const handleContextRestored = (from: number) => {
         if (from !== generationRef.current) return;
-        window.clearTimeout(restoreTimerRef.current);
+        cancelGraceRef.current();
         useRoomStore.getState().setContextLost(false);
     };
 
-    useEffect(() => () => window.clearTimeout(restoreTimerRef.current), []);
+    useEffect(() => () => cancelGraceRef.current(), []);
+
+    // The crash guard notes the tier the room runs, so a load that dies falls back one step from it
+    useEffect(() => {
+        noteTier(tier);
+    }, [tier]);
 
     // ── Too slow even on Low: offer the poster room, once a visit ─
     const offeredRef = useRef(false);
@@ -277,8 +287,10 @@ export function RoomExperience(props: RoomExperienceProps) {
             portrait: isPortrait(window.innerWidth / Math.max(1, window.innerHeight)),
             tier: setup.tier,
             tierReason: setup.tierReason,
+            autoTier: setup.autoTier,
             quality: setup.quality,
             renderer: setup.renderer,
+            dprCap: setup.dprCap,
             reducedMotion: readReducedMotion(),
             debug: setup.debug,
             route: parseRoomUrl(window.location.search),

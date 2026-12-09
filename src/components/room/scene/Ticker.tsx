@@ -33,6 +33,17 @@ export function setContinuous(key: string, on: boolean): void {
     else continuous.delete(key);
 }
 
+let ambientHeld = false;
+
+/**
+ * Hold the ambient clock's frames (cadence.ts, for the few hundred milliseconds it measures the
+ * bare frame cadence): a frame rendered in the middle of the measurement would stretch it on a
+ * slow GPU and read as a frame cap. Idle loops just pause that long.
+ */
+export function holdAmbient(on: boolean): void {
+    ambientHeld = on;
+}
+
 /** Frames are being requested back to back: what the runtime monitor measures */
 export function isContinuous(): boolean {
     return continuous.size > 0;
@@ -100,7 +111,7 @@ export function Ticker() {
             const state = useRoomStore.getState();
             const interval = 1000 / ambientFps(state.tier, state.isPhone);
             // A little slack so a 60 fps target on a 60 Hz screen doesn't skip alternate frames
-            if (now - last >= interval - 2) {
+            if (!ambientHeld && now - last >= interval - 2) {
                 last = now;
                 invalidate();
             }

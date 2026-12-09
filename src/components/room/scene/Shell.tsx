@@ -44,12 +44,14 @@ import {
     type OrientedBox,
     type Vec3,
 } from "@/lib/room/stations";
-import { TIER_BUDGETS, type QualityTier } from "@/lib/room/tier";
+import { TIER_BUDGETS, tierDpr, type QualityTier } from "@/lib/room/tier";
 import { BAKE_SHARED, bakeManifest } from "@/lib/room/bake/manifest";
-import { disposeBake, loadBakedRoom, peekBakedRoom, type BakedRoom } from "../bake/baked-room";
+import { disposeBake, loadBakedRoom, peekBakedRoom, setCutoutCoverage, type BakedRoom } from "../bake/baked-room";
 import { bakedCuller } from "../bake/cull";
 import { applyBakeTier, disposeBakeUpgrades, scheduleBakeUpgrades } from "../bake/upgrades";
-import { selectBaked, useRoomStore } from "../store";
+import { deviceRatio, selectBaked, useRoomStore } from "../store";
+import { msaaSamples } from "../materials/postfxPolicy";
+import { useFilmLookActive } from "../materials/postfxSettings";
 import { brickTexture, concreteTexture, seededRandom, walnutTextures } from "../textures/procedural";
 import { optimizedUrl } from "../textures/optimized-url";
 import { POSTER_ATLAS, POSTER_CELLS, POSTER_PLACEMENTS, type PosterPlacement } from "../textures/poster-layout";
@@ -1367,6 +1369,22 @@ function BakedShell() {
             }, 0);
         };
     }, [tier, isPhone, gl, invalidate, front]);
+
+    // Cut-out edges (the whitewash's torn top) antialiased by alpha-to-coverage only where the
+    // frame really is multisampled: the canvas's own MSAA, or the grade's buffer when the grade
+    // draws the scene (its sample count falls to 0 on very large frames, postfxPolicy
+    // msaaSamples). Without samples, alpha-to-coverage is driver-defined (dithered or hard)
+    const filmActive = useFilmLookActive();
+    const size = useThree((state) => state.size);
+    useEffect(() => {
+        if (!room) return;
+        const state = useRoomStore.getState();
+        const contextMsaa = gl.getContextAttributes()?.antialias === true;
+        const fullDpr = tierDpr(tier, deviceRatio(state), isPhone)[1];
+        const pixels = Math.floor(size.width * fullDpr) * Math.floor(size.height * fullDpr);
+        setCutoutCoverage(room, contextMsaa || (filmActive && msaaSamples(tier, pixels, isPhone) > 0));
+        invalidate();
+    }, [room, filmActive, size.width, size.height, tier, isPhone, gl, invalidate]);
 
     // Parts drawn live while baked (the crate box when the catalog changed its length): hide their glb node
     useEffect(() => {

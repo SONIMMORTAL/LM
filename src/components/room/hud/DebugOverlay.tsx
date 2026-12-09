@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { bakeManifestKey } from "@/lib/room/bake/manifest";
-import { textureBudgetBytes, TIER_BUDGETS } from "@/lib/room/tier";
+import { textureBudgetBytes, TIER_BUDGETS, tierSource } from "@/lib/room/tier";
 import { peekBakedRoom } from "../bake/baked-room";
-import { frameStats, textureMeter } from "../frame-stats";
+import { frameStats, renderDiag, textureMeter } from "../frame-stats";
 import { useRoomStore } from "../store";
 import { textureCache } from "../textures/texture-cache";
 
@@ -23,6 +23,15 @@ interface Sample {
     idleMs: number;
     /** The baked lighting: mode · manifest · lightmap size · dyn · status (· reason) */
     bake: string;
+    /** The canvas: DPR · drawing buffer */
+    canvas: string;
+    /** The tier's DPR range here · the still / moving ceilings */
+    dprs: string;
+    /** The bare rAF cadence, and FRAME CAP when it is one */
+    cadence: string;
+    frameCap: boolean;
+    /** The runtime monitor's last decline and what came of it */
+    monitor: string;
 }
 
 /** The debug row for the baked lighting, read when sampled (the loaded room lives outside the store) */
@@ -76,6 +85,11 @@ function DebugPanel() {
                 gpuCount: textureMeter.current?.count ?? 0,
                 idleMs: frameStats.lastFrameAt ? now - frameStats.lastFrameAt : 0,
                 bake: bakeRow(),
+                canvas: `${renderDiag.dpr.toFixed(2)}x · ${renderDiag.bufferW}×${renderDiag.bufferH}`,
+                dprs: `${renderDiag.range[0]}–${renderDiag.range[1]} · ${renderDiag.still} / ${renderDiag.moving}`,
+                cadence: renderDiag.cadenceHz ? `${renderDiag.cadenceHz.toFixed(0)} Hz${renderDiag.frameCap ? " · FRAME CAP" : ""}` : "not measured",
+                frameCap: renderDiag.frameCap,
+                monitor: renderDiag.monitor || "—",
             });
         }, 250);
         return () => window.clearInterval(id);
@@ -97,6 +111,10 @@ function DebugPanel() {
                   ? ([["GPU textures", `${sample.gpuMB.toFixed(1)} / ${textureMB} MB (${sample.gpuCount})`, over(sample.gpuMB, textureMB)]] as Array<[string, string, string]>)
                   : []),
               ["bake", sample.bake],
+              ["canvas", sample.canvas],
+              ["dpr", sample.dprs],
+              ["rAF cadence", sample.cadence, sample.frameCap ? "text-[#ffcf6b]" : undefined],
+              ["monitor", sample.monitor],
               ["last frame", sample.idleMs > 1000 ? `${(sample.idleMs / 1000).toFixed(1)} s ago` : "now"],
           ]
         : [];
@@ -117,7 +135,7 @@ function DebugPanel() {
                 <div className="flex justify-between gap-2">
                     <span className="text-zinc-400">tier</span>
                     <span className="text-white">
-                        {room.tier} ({room.quality})
+                        {room.tier} ({room.quality}) · {tierSource(room.tierReason)}
                     </span>
                 </div>
                 <p className="truncate text-zinc-400" title={room.tierReason}>

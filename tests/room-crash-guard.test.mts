@@ -1,6 +1,6 @@
 import { beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cancelBoot, crashCount, markBoot, markLive, markStable } from '../src/components/room/crash-guard.ts';
+import { cancelBoot, clearCrashFloor, CRASH_FLOOR_MS, crashCount, crashedTier, crashFloor, markBoot, markLive, markStable, noteTier, setCrashFloor } from '../src/components/room/crash-guard.ts';
 import { decideTier } from '../src/lib/room/tier.ts';
 
 /** sessionStorage for the guard: it survives the page dying, as the browser's does across a WebKit reload */
@@ -14,8 +14,12 @@ Object.defineProperty(globalThis, 'sessionStorage', {
     },
 });
 
-/** What an iPhone on Auto gets, given the guard's count */
-const tierFor = (count: number) => decideTier({ webgl2: true, caveat: false, saveData: false, crashCount: count, renderer: 'Apple GPU', isPhone: true }).tier;
+/** What an iPhone 13 (Auto starts it at Mid) gets, given the guard's count and the tier it noted */
+const tierFor = (count: number) =>
+    decideTier({ webgl2: true, caveat: false, saveData: false, crashCount: count, crashedAt: crashedTier(), renderer: 'Apple GPU', isPhone: true, autoStart: { tier: 'mid', reason: 'phone 390x844@3' } }).tier;
+/** The same for an iPhone 16 Pro Max (Auto starts it at High) */
+const proMaxFor = (count: number) =>
+    decideTier({ webgl2: true, caveat: false, saveData: false, crashCount: count, crashedAt: crashedTier(), renderer: 'Apple GPU', isPhone: true, autoStart: { tier: 'high', reason: 'phone 440x956@3' } }).tier;
 
 describe('crash guard', () => {
     beforeEach(() => store.clear());
@@ -67,5 +71,64 @@ describe('crash guard', () => {
         markLive(true);
         markLive(false); // reloaded cleanly
         assert.equal(crashCount(), 0);
+    });
+
+    test('a boot sent to the background (a call, an app switch) and dropped there is no crash', () => {
+        markBoot('mid');
+        // RoomGate: visibilitychange to hidden during the boot takes the mark back
+        cancelBoot();
+        // iOS discards the background tab: nothing more runs. The next load:
+        assert.equal(crashCount(), 0);
+        assert.equal(tierFor(crashCount()), 'mid');
+    });
+
+    test('a boot hidden and shown again counts again if it then dies on screen', () => {
+        markBoot('mid');
+        cancelBoot(); // hidden
+        markBoot(); // shown again: the mark goes back up, the tier it noted stays
+        assert.equal(crashCount(), 1);
+        assert.equal(crashedTier(), 'mid');
+        assert.equal(tierFor(crashCount()), 'low');
+    });
+
+    test('the fallback is one step from the tier the room died at, for this session', () => {
+        markBoot('high');
+        assert.equal(proMaxFor(crashCount()), 'mid'); // died at High: Mid
+        store.clear();
+        markBoot('high');
+        noteTier('mid'); // the monitor stepped it down in the visit, then it died
+        assert.equal(proMaxFor(crashCount()), 'low');
+        // A fresh session (a new tab) starts at the device's default again
+        store.clear();
+        assert.equal(proMaxFor(crashCount()), 'high');
+    });
+
+    test('a phone that dies at Mid stays at Low for the tab session, not one load (review 2026-12-09)', () => {
+        /** One load the way RoomGate runs it: decide, keep a crash fallback as the floor, boot */
+        const load = (dies: boolean) => {
+            const d = decideTier({ webgl2: true, caveat: false, saveData: false, crashCount: crashCount(), crashedAt: crashedTier(), crashFloor: crashFloor(), renderer: 'Apple GPU', isPhone: true, autoStart: { tier: 'mid', reason: 'phone 390x844@3' } });
+            if (d.reason.startsWith('crash fallback: crashed at') && d.tier !== '2d') setCrashFloor(d.tier);
+            if (d.tier === '2d') return d.tier;
+            markBoot(d.tier);
+            markStable();
+            markLive(true);
+            if (!dies) markLive(false); // pagehide on a reload or leaving
+            return d.tier;
+        };
+        const tiers = [load(true), load(false), load(false), load(false)];
+        assert.deepEqual(tiers, ['mid', 'low', 'low', 'low']);
+        // Low dying twice in a row still breaks the loop with 2D
+        store.clear();
+        assert.deepEqual([load(true), load(true), load(true)], ['mid', 'low', '2d']);
+    });
+
+    test('the crash floor expires, and a menu pick clears it', () => {
+        setCrashFloor('low', 1_000);
+        assert.equal(crashFloor(1_000 + CRASH_FLOOR_MS - 1), 'low');
+        assert.equal(crashFloor(1_000 + CRASH_FLOOR_MS), null);
+        setCrashFloor('mid');
+        assert.equal(crashFloor(), 'mid');
+        clearCrashFloor();
+        assert.equal(crashFloor(), null);
     });
 });

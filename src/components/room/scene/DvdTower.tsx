@@ -26,6 +26,7 @@ import { selectBakedPart, useRoomStore } from "../store";
 import { crtDecalSheet, decalRect, holdCrtDecals, repaintCrtDecalsWithFonts } from "../textures/crt-canvas";
 import { buildSpineAtlas, createSleeveAtlas, type SleeveAtlas } from "../textures/dvd-atlas";
 import { whenInsertFontsReady } from "../textures/insert-canvas";
+import { useLateInsertFonts } from "./useLateInsertFonts";
 import { addTowerBody, CAP_TOP, presentedPose, pullPose, towerBadgeGeometry, towerLayout, type TowerLayout } from "./DvdParts";
 import { Hotspot } from "./Hotspot";
 import { noRaycast } from "./Lights";
@@ -191,6 +192,8 @@ export function DvdTower() {
         return { geometry, material };
     }, []);
     useEffect(() => holdCrtDecals(badge.material, invalidate), [badge, invalidate]);
+    // Fonts that arrive after the 1.5 s wait: the badge, spines and sleeves paint once more
+    const lateFonts = useLateInsertFonts();
     useEffect(() => {
         let alive = true;
         void whenInsertFontsReady().then(() => {
@@ -201,7 +204,7 @@ export function DvdTower() {
         return () => {
             alive = false;
         };
-    }, [badge, invalidate]);
+    }, [badge, invalidate, lateFonts]);
     useEffect(
         () => () => {
             badge.geometry.dispose();
@@ -241,7 +244,7 @@ export function DvdTower() {
             if (atlas && maps.spine.value === atlas.texture) maps.spine.value = null;
             atlas?.dispose();
         };
-    }, [caseAssets, videos, tier, sizes.dvdSpineCell, maps, gl, invalidate]);
+    }, [caseAssets, videos, tier, sizes.dvdSpineCell, maps, gl, invalidate, lateFonts]);
 
     // Front sleeves: a few at a time, for the fanned cases and the one pulled out
     const sleeves = useRef<SleeveAtlas | null>(null);
@@ -254,7 +257,8 @@ export function DvdTower() {
             if (sleeves.current === atlas) sleeves.current = null;
             atlas.dispose();
         };
-    }, [maps, invalidate, sizes.dvdSleeveCell]);
+        // lateFonts: a fresh atlas, so the sleeves already drawn with the fallback face are drawn again
+    }, [maps, invalidate, sizes.dvdSleeveCell, lateFonts]);
 
     useEffect(() => {
         const atlas = sleeves.current;
@@ -274,7 +278,7 @@ export function DvdTower() {
             invalidate();
         });
         // The cell size too: a new size makes a new, empty atlas (the effect above), which needs filling
-    }, [caseAssets, videos, videoId, invalidate, sizes.dvdSleeveCell]);
+    }, [caseAssets, videos, videoId, invalidate, sizes.dvdSleeveCell, lateFonts]);
 
     // A case picked on another face: bring that face round first
     useEffect(() => {

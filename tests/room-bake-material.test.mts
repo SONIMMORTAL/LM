@@ -89,6 +89,35 @@ describe('baked receiver patch', () => {
         assert.ok(keys[0].includes(bakeHash));
     });
 
+    test('the new-release stand rolls its header light off: its own define and program', () => {
+        const u = bakedUniforms(BAKE_SHARED.constants);
+        const rest = new THREE.Texture();
+        const plain = patchReceiver(new THREE.MeshStandardMaterial({ map: new THREE.Texture() }), u, { rest, dyn: null, encoding, bakeHash });
+        const stand = patchReceiver(new THREE.MeshStandardMaterial({ map: new THREE.Texture() }), u, { rest, dyn: null, encoding, bakeHash, headerRolloff: true });
+        assert.equal(plain.defines?.LM_HEADER_ROLLOFF, undefined);
+        assert.equal(stand.defines?.LM_HEADER_ROLLOFF, '');
+        assert.notEqual(plain.customProgramCacheKey(), stand.customProgramCacheKey());
+        assert.equal(stand.customProgramCacheKey(), receiverCacheKey(bakeHash, false, false, true, true));
+        const shader = compile(stand);
+        assert.ok(shader.fragmentShader.includes('#if defined( LM_HEADER_ROLLOFF ) && defined( USE_MAP )'));
+        assert.ok(shader.fragmentShader.includes('vMapUv.y > 0.5'));
+        // The roll-off comes before the flat-lightmap mix, so the debug switch still shows raw albedo
+        assert.ok(shader.fragmentShader.indexOf('LM_ROLL_C - LM_ROLL_K') < shader.fragmentShader.indexOf('lmE = mix( lmE, vec3( 1.0 ), uLmFlat );'));
+        // Patching again without it drops the define
+        patchReceiver(stand, u, { rest, dyn: null, encoding, bakeHash });
+        assert.equal(stand.defines?.LM_HEADER_ROLLOFF, undefined);
+    });
+
+    test('the roll-off curve: unchanged up to 1.5, continuous, and never above 3 (the header face measured 25-64)', () => {
+        const K = 1.5;
+        const C = 3;
+        const roll = (e: number) => Math.min(e, K) + (C - K) * (1 - Math.exp(-Math.max(e - K, 0) / (C - K)));
+        assert.equal(roll(0.5), 0.5);
+        assert.equal(roll(1.5), 1.5);
+        assert.ok(Math.abs(roll(1.5001) - 1.5001) < 1e-4);
+        for (const e of [4, 25, 29.6, 64]) assert.ok(roll(e) <= C && roll(e) > 2.5, String(e));
+    });
+
     test('uniforms start at rest', () => {
         const u = bakedUniforms(BAKE_SHARED.constants);
         assert.equal(u.uG1.value, 1);

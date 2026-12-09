@@ -27,8 +27,12 @@ export interface RoomExperienceProps {
     tier: QualityTier;
     /** Why that tier, for the debug overlay */
     tierReason: string;
+    /** Where Auto starts this device (lib/room/device-class): what picking Auto in the menu goes back to */
+    autoTier: QualityTier;
     quality: QualityChoice;
     renderer: string | null;
+    /** The highest canvas DPR this device gets on any tier (lib/room/device-class deviceDprCap: older Androids), null for the tier's own */
+    dprCap: number | null;
     debug: boolean;
     /** Draw the baked lighting (false with ?bake=0) */
     bake: boolean;

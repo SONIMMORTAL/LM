@@ -5,6 +5,7 @@ import { Check, ChevronDown, Film, Gauge, SlidersHorizontal, Smartphone, Volume2
 import { QUALITY_CHOICES, type QualityChoice } from "@/lib/room/tier";
 import { hapticTick, hapticsSupported } from "../haptics";
 import { useFilmLook } from "../materials/postfxSettings";
+import { clearCrashFloor } from "../crash-guard";
 import { clearSavedTier, saveTier } from "../saved-tier";
 import { selectBaked, useRoomStore } from "../store";
 import type { RoomExitReason } from "../types";
@@ -25,21 +26,22 @@ const HINTS: Record<QualityChoice, string> = {
 const ITEMS = '[role="menuitemradio"], [role="menuitemcheckbox"]';
 
 /**
- * The menu's shared workings: open state, closing on a click outside, the choices (High is
- * hidden on phones), picking one (a tier sets the store's quality and tier, RoomExperience
- * remounts the canvas for it, and it's saved for this GPU so later visits start there; Auto
- * hands the tier back to the runtime monitor; 2D leaves the room for the poster room) and the
- * arrow keys, Home/End, Esc and Tab inside it
+ * The menu's shared workings: open state, closing on a click outside, the choices (Auto, Low,
+ * Mid, High and 2D on every device), picking one (a tier sets the store's quality and tier,
+ * RoomExperience remounts the canvas for it, and it's saved for this renderer, saved tier v2,
+ * so later visits start there; Auto goes back to the device's own start (desktops and high-end
+ * phones High, other phones Mid), forgets the pick and hands the tier back to the runtime
+ * monitor; 2D leaves the room for the poster room) and the arrow keys, Home/End, Esc and Tab
+ * inside it
  */
 function useQualityMenu(onExit: (reason: RoomExitReason) => void, focusFirst: string) {
     const quality = useRoomStore((state) => state.quality);
     const tier = useRoomStore((state) => state.tier);
-    const isPhone = useRoomStore((state) => state.isPhone);
     const [open, setOpen] = useState(false);
     const rootRef = useRef<HTMLDivElement>(null);
     const menuId = useId();
 
-    const choices = QUALITY_CHOICES.filter((choice) => !(isPhone && choice === "high"));
+    const choices = QUALITY_CHOICES;
 
     useEffect(() => {
         if (!open) return;
@@ -64,12 +66,16 @@ function useQualityMenu(onExit: (reason: RoomExitReason) => void, focusFirst: st
         // The chosen item is about to unmount with the menu: keep focus on the menu's button
         focusButton();
         store.setQuality(choice);
+        // The visitor's own choice replaces a crash fallback's hold on this tab
+        clearCrashFloor();
         if (choice !== "auto") {
-            store.setTier(choice, "chosen");
-            // Kept for this GPU, so the next visit or a reload starts there too
+            store.setTier(choice, `menu: ${choice}`);
+            // Kept for this renderer, so the next visit or a reload starts there too
             saveTier(store.renderer, choice);
         } else {
-            // Auto goes back to choosing from the device on the next visit
+            // Auto goes back to the device's own start, now and on the next visit
+            // (the reason changes even when the tier doesn't, so the overlay stops saying "menu")
+            store.setTier(store.autoTier, "auto: from the menu");
             clearSavedTier();
         }
         store.announce(`Quality: ${LABELS[choice]}`);
@@ -97,7 +103,7 @@ function useQualityMenu(onExit: (reason: RoomExitReason) => void, focusFirst: st
     return { open, setOpen, rootRef, menuId, choices, choose, onMenuKeyDown, quality, current };
 }
 
-function QualityItems({ choices, quality, choose, roomy }: { choices: QualityChoice[]; quality: QualityChoice; choose: (choice: QualityChoice) => void; roomy?: boolean }) {
+function QualityItems({ choices, quality, choose, roomy }: { choices: ReadonlyArray<QualityChoice>; quality: QualityChoice; choose: (choice: QualityChoice) => void; roomy?: boolean }) {
     return (
         <>
             {choices.map((choice) => {
@@ -177,8 +183,9 @@ function HapticsItem() {
 }
 
 /**
- * The film look (scene/PostFX: glow on the lights, the grade, vignette, grain): desktops on
- * Mid or High only, so never on a phone. Auto has it on for High; switching saves an explicit
+ * The film look (scene/PostFX: glow on the lights, the grade, vignette, grain): desktops on Mid
+ * or High; with the baked lighting it is the approved colour grade, on High only, phones
+ * included (postfxPolicy filmLookAvailable). Auto has it on for High; switching saves an explicit
  * on or off and rebuilds the canvas (as a quality change does), so focus goes back to the
  * menu's button first
  */
@@ -271,6 +278,10 @@ export function QualityMenu({ onExit }: QualityMenuProps) {
  */
 export function RoomSettingsMenu({ onExit }: QualityMenuProps) {
     const { open, setOpen, rootRef, menuId, choices, choose, onMenuKeyDown, quality, current } = useQualityMenu(onExit, ITEMS);
+    const switchFilm = () => {
+        setOpen(false);
+        rootRef.current?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
+    };
     const sfxMuted = useRoomStore((state) => state.sfxMuted);
     const toggleSfx = useRoomStore((state) => state.toggleSfx);
 
@@ -304,6 +315,7 @@ export function RoomSettingsMenu({ onExit }: QualityMenuProps) {
                     />
                     <HapticsItem />
                     <li role="separator" className="mx-2 my-1 border-t border-[#141714]/10" />
+                    <FilmItem onSwitch={switchFilm} />
                     <li aria-hidden className="px-2.5 pb-0.5 pt-1 font-mono text-[9px] font-bold uppercase tracking-[0.24em] text-[#365332]">
                         Quality · {current}
                     </li>

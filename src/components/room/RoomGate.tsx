@@ -7,7 +7,8 @@ import { toast } from "react-hot-toast";
 import { announceRoomReady } from "@/components/home/intro-handoff";
 import { clearPrefetched, prefetchBakeFirstFrame } from "@/lib/room/bake/prefetch";
 import type { RoomTrack } from "@/lib/room/catalog";
-import { decideTier, parseSavedTier, SAVED_TIER_KEY, type QualityChoice, type QualityTier } from "@/lib/room/tier";
+import { autoStartTier, deviceDprCap } from "@/lib/room/device-class";
+import { decideTier, type QualityChoice, type QualityTier } from "@/lib/room/tier";
 import {
     OVERVIEW,
     parseRoomDefault,
@@ -18,12 +19,12 @@ import {
     serializeRoomUrl,
     type RoomRoute,
 } from "@/lib/room/url";
-import { cancelBoot, crashCount, markBoot, markLive, markStable, STABLE_AFTER_MS } from "./crash-guard";
+import { cancelBoot, crashCount, crashedTier, crashFloor, markBoot, markLive, markStable, setCrashFloor, STABLE_AFTER_MS } from "./crash-guard";
 import { loadRoom } from "./load-room";
 import { PosterRoom, type PosterReason } from "./PosterRoom";
-import { probeWebGL, readDeviceHints, readPhoneViewport, visibleTimeout, whenIntroFinished } from "./probe";
+import { probeWebGL, readDeviceHints, readDeviceSignals, readPhoneViewport, visibleTimeout, whenIntroFinished } from "./probe";
 import { RoomErrorBoundary } from "./RoomErrorBoundary";
-import { saveTier } from "./saved-tier";
+import { readTierMemory, rememberCrashAtHigh } from "./saved-tier";
 import type { RoomExitReason } from "./types";
 
 export interface RoomGateProps {
@@ -110,8 +111,10 @@ const RoomExperience = dynamic(loadRoom, { ssr: false, loading: () => <RoomStage
 interface RoomDecision {
     tier: QualityTier;
     tierReason: string;
+    autoTier: QualityTier;
     quality: QualityChoice;
     renderer: string | null;
+    dprCap: number | null;
     isPhone: boolean;
     debug: boolean;
     /** Draw the baked lighting (false with ?bake=0) */
@@ -176,6 +179,8 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
 
     /** "booting" from markBoot until markStable, so an exit before then can take the mark back */
     const bootRef = useRef<"idle" | "booting" | "stable">("idle");
+    /** The tier the room boots at, for the crash mark */
+    const bootTierRef = useRef<QualityTier | undefined>(undefined);
     const readyRef = useRef(false);
     const cancelReadyTimerRef = useRef<() => void>(() => {});
     const stableTimerRef = useRef<number | undefined>(undefined);
@@ -274,17 +279,24 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
 
         const probe = probeWebGL();
         const hints = readDeviceHints();
+        // The visitor's saved pick and a remembered crash at High; entries the code before saved
+        // tier v2 wrote (an automatic Low among them) are dropped here
+        const memory = readTierMemory(probe.renderer);
+        const signals = readDeviceSignals(probe.renderer, hints);
+        const autoStart = autoStartTier(signals);
         const decision = decideTier({
             webgl2: probe.webgl2,
             caveat: probe.caveat,
             saveData: hints.saveData,
             slowNetwork: hints.slowNetwork,
             crashCount: crashCount(),
+            crashedAt: crashedTier(),
+            crashFloor: crashFloor(),
             renderer: probe.renderer,
-            deviceMemory: hints.deviceMemory,
-            cores: hints.cores,
             isPhone,
-            saved: parseSavedTier(readStorage(local, SAVED_TIER_KEY), probe.renderer),
+            autoStart,
+            saved: memory.saved,
+            crashCapped: memory.crashCapped,
             override: flags.quality,
         });
 
@@ -299,9 +311,17 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
         }
 
         const tier = decision.tier;
-        // A load the browser killed (crash guard) dropped this one to Low: on Auto, later
-        // visits and reloads on this GPU start there too, not back at the tier that died
-        if (decision.reason === "crashed once" && !flags.quality) saveTier(probe.renderer, tier);
+        bootTierRef.current = tier;
+        // A load the browser killed (crash guard) falls back for this session only: the
+        // fallback becomes the tab's crash floor, so a reload or a return home doesn't boot the
+        // tier that died again. The one thing remembered between visits: a death at High on
+        // Auto on a phone or tablet (always while visible: a boot in the background takes its
+        // mark back) starts this device at Mid for a while, so a phone that can't hold High
+        // doesn't pay a crash and a reload on every visit. Desktops always start at High (the
+        // owner's rule); a desktop's "crash" may only be a session restored after a forced quit
+        const quality: QualityChoice = flags.quality ?? memory.saved ?? "auto";
+        if (decision.reason.startsWith("crash fallback: crashed at")) setCrashFloor(tier);
+        if (decision.reason === "crash fallback: crashed at high" && quality === "auto" && autoStart.kind !== "desktop") rememberCrashAtHigh(probe.renderer);
         const bake = flags.bake !== "off";
         // The baked room's first frame (glb + lightmap, the same on every tier) downloads
         // alongside the room's chunk; the room parses it once its renderer exists
@@ -314,8 +334,10 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
                     decision: {
                         tier,
                         tierReason: decision.reason,
-                        quality: flags.quality ?? "auto",
+                        autoTier: autoStart.tier === "high" && (memory.crashCapped || hints.slowNetwork) ? "mid" : autoStart.tier,
+                        quality,
                         renderer: probe.renderer,
+                        dprCap: deviceDprCap(signals),
                         isPhone,
                         debug: flags.debug === "room",
                         bake,
@@ -349,8 +371,14 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
     useEffect(() => {
         if (!roomUp) return;
         // Raised before the canvas exists (R3F creates its context only after measuring the stage)
-        markBoot();
+        markBoot(bootTierRef.current);
         bootRef.current = "booting";
+        // A boot that starts in a background tab isn't counted until the tab is shown
+        let paused = false;
+        if (document.hidden) {
+            cancelBoot();
+            paused = true;
+        }
 
         // The room may load under the intro film; the clock starts when the film is over
         const stopWaiting = whenIntroFinished(() => {
@@ -361,22 +389,32 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
         // A reload or leaving the page isn't a crash; coming back from the back/forward cache resumes the boot.
         // Once settled, the live mark follows the room being on screen: a page killed in the
         // background isn't the room's crash
-        let paused = false;
         const onPageHide = () => {
             if (bootRef.current === "stable") markLive(false);
-            if (bootRef.current !== "booting") return;
+            if (bootRef.current !== "booting" || paused) return;
             cancelBoot();
             paused = true;
         };
         const onPageShow = (event: PageTransitionEvent) => {
             if (!event.persisted) return;
             if (bootRef.current === "stable") markLive(!document.hidden);
-            if (!paused) return;
+            if (!paused || document.hidden) return;
             markBoot();
             paused = false;
         };
         const onVisibility = () => {
             if (bootRef.current === "stable") markLive(!document.hidden);
+            if (bootRef.current !== "booting") return;
+            // A boot sent to the background (a call, an app switch, the screen locking) and then
+            // dropped by the browser is no crash: take the mark back while hidden, raise it again
+            // when shown
+            if (document.hidden && !paused) {
+                cancelBoot();
+                paused = true;
+            } else if (!document.hidden && paused) {
+                markBoot();
+                paused = false;
+            }
         };
         window.addEventListener("pagehide", onPageHide);
         window.addEventListener("pageshow", onPageShow);

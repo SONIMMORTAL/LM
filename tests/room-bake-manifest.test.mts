@@ -35,7 +35,7 @@ describe('bake manifest key', () => {
         assert.equal(bakeManifestKey('mid', true), 'mid-phone');
         assert.equal(bakeManifestKey('mid', false), 'mid-desktop');
         assert.equal(bakeManifestKey('high', false), 'high');
-        assert.equal(bakeManifestKey('high', true), 'high', 'a phone on High (never by Auto) runs High');
+        assert.equal(bakeManifestKey('high', true), 'high', 'a phone on High (a high-end phone on Auto, or picked) runs High');
         for (const key of KEYS) assert.equal(BAKE_TIERS[key].key, key);
         assert.equal(bakeManifest('mid', true), BAKE_TIERS['mid-phone']);
     });

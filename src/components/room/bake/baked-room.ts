@@ -91,10 +91,37 @@ export function repatchAll(room: BakedRoom): void {
                 bakeHash: BAKE_SHARED.bakeHash,
                 aoGain: BAKE_SHARED.materials[name]?.aoMapIntensity ?? null,
                 lightGain: room.state.gains.get(name) ?? 1,
+                // The sign's face under the header LED strip, baked far too bright (lightmap-material)
+                headerRolloff: name === HEADER_ROLLOFF_MATERIAL,
             });
         }
     }
 }
+
+/**
+ * The cut-out (alphaTest) receivers whose edge shows: the rack bay's whitewash, whose torn top
+ * edge is deliberately brick-shaped and sits bright under the rack's LED bar against the grey
+ * brick. Without alpha-to-coverage that edge is one hard stair-step per rendered pixel.
+ */
+const COVERAGE_MATERIALS = ["bay-whitewash"];
+
+/**
+ * Alpha-to-coverage on the cut-out receivers where the frame is multisampled (the canvas's own
+ * MSAA on Mid and High, or the grade's MSAA buffer on High): the edge gets the samples' softening.
+ * Off without MSAA, where one sample would only dither it. Recompiles only on a change.
+ */
+export function setCutoutCoverage(room: BakedRoom, on: boolean): void {
+    for (const name of COVERAGE_MATERIALS) {
+        for (const material of room.materials.get(name) ?? []) {
+            if (material.alphaToCoverage === on) continue;
+            material.alphaToCoverage = on;
+            material.needsUpdate = true;
+        }
+    }
+}
+
+/** The receiver whose print's upper half gets the header light roll-off */
+export const HEADER_ROLLOFF_MATERIAL = "newrelease-stand";
 
 /** The manifest's light gains */
 export function manifestGains(): Map<string, number> {

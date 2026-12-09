@@ -42,3 +42,37 @@ export interface TextureMeterReading {
 
 /** The meter on the current context, when ?debug=room installed one */
 export const textureMeter: { current: TextureMeterReading | null } = { current: null };
+
+/**
+ * How the canvas is drawing and what the frame pacing looks like, for the debug overlay (so a
+ * visitor's screenshot of ?debug=room says why the room looks the way it does). RoomCanvas and
+ * the cadence probe (cadence.ts) write it; nothing reads it for a decision.
+ */
+export interface RenderDiag {
+    /** The canvas's DPR right now, and its drawing buffer */
+    dpr: number;
+    bufferW: number;
+    bufferH: number;
+    /** The monitor's still and moving DPR ceilings, and the tier's range on this device */
+    still: number;
+    moving: number;
+    range: [number, number];
+    /** The last bare requestAnimationFrame cadence, Hz (0 before the first probe) */
+    cadenceHz: number;
+    /** That cadence is a frame cap (Low Power Mode, a battery saver, Energy Saver) */
+    frameCap: boolean;
+    /** The monitor's last verdict and what came of it */
+    monitor: string;
+}
+
+export const renderDiag: RenderDiag = {
+    dpr: 0,
+    bufferW: 0,
+    bufferH: 0,
+    still: 0,
+    moving: 0,
+    range: [0, 0],
+    cadenceHz: 0,
+    frameCap: false,
+    monitor: "",
+};

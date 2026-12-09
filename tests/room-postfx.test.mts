@@ -56,11 +56,13 @@ describe('film look: where it runs', () => {
 describe('film look with the baked lighting', () => {
     const BAKED: FilmInputs = { ...HIGH_DESKTOP, baked: true };
 
-    test('only High desktops get a post pass (the grade); Mid, Low and phones get the ungraded look', () => {
+    test('only High gets a post pass (the grade), phones included; Mid and Low get the ungraded look', () => {
         assert.equal(filmLookAvailable('high', false, true, true), true);
         assert.equal(filmLookAvailable('mid', false, true, true), false);
         assert.equal(filmLookAvailable('low', false, true, true), false);
-        assert.equal(filmLookAvailable('high', true, true, true), false);
+        assert.equal(filmLookAvailable('high', true, true, true), true);
+        assert.equal(filmLookAvailable('mid', true, true, true), false);
+        assert.equal(filmLookOn({ ...BAKED, isPhone: true }), true);
         assert.equal(filmLookAvailable('high', false, false, true), false);
     });
 
@@ -87,6 +89,18 @@ describe('film look: buffers', () => {
         assert.equal(msaaSamples('mid', 2160 * 1350), 2);
         assert.equal(msaaSamples('mid', 2560 * 1600), 0);
         assert.equal(msaaSamples('low', 1280 * 720), 0);
+    });
+
+    test('a High phone gets 2 samples at most: its grade buffers stay under 64 MiB at DPR 2', () => {
+        // iPhone 16 Pro Max at DPR 2: 880 × 1912; a flagship Android 412 × 915 at DPR 2: 824 × 1830
+        for (const [w, h] of [[880, 1912], [824, 1830], [786, 1704]]) {
+            const samples = msaaSamples('high', w * h, true);
+            assert.equal(samples, 2);
+            // RGBA16F colour (8 bytes) and 24-bit depth (4 bytes) per sample, measured 86.4 MiB at 4 samples
+            const mib = (w * h * samples * (8 + 4)) / (1024 * 1024);
+            assert.ok(mib <= 64, `${w}×${h}: ${mib.toFixed(1)} MiB`);
+        }
+        assert.equal(msaaSamples('high', 880 * 1912, false), 4, 'a desktop at that size keeps 4');
     });
 
     test('bloom levels halve down to 1/32 and never reach zero', () => {
@@ -137,6 +151,31 @@ describe('film look: the Auto guard', () => {
         assert.equal(run(guard, idle.now, 10_000, 60).verdict, 'settled');
         // Once settled, a slow patch no longer counts
         assert.equal(run(guard, 20_000, 5_000, 20).verdict, 'settled');
+    });
+
+    test('a slow verdict records its fps; dismiss (a frame cap) keeps the look and stops measuring', () => {
+        const guard = new FilmGuard();
+        const idle = run(guard, 0, 3_000, 60, false);
+        assert.equal(run(guard, idle.now, 3_400, 30).verdict, 'slow');
+        assert.ok(Math.abs(guard.slowFps - 30) < 2);
+        guard.dismiss();
+        assert.equal(guard.state, 'settled');
+        assert.equal(run(guard, 20_000, 5_000, 20).verdict, 'settled');
+    });
+
+    test('retry (the check got no cadence reading) measures again, twice, then keeps the look', () => {
+        const guard = new FilmGuard();
+        let t = run(guard, 0, 3_000, 60, false).now;
+        for (let i = 0; i < 2; i++) {
+            const slow = run(guard, t, 3_400, 30);
+            assert.equal(slow.verdict, 'slow');
+            guard.retry();
+            assert.equal(guard.state, 'measuring');
+            t = slow.now;
+        }
+        assert.equal(run(guard, t, 3_400, 30).verdict, 'slow');
+        guard.retry();
+        assert.equal(guard.state, 'settled');
     });
 
     test('a short hitch inside smooth motion is not a verdict', () => {

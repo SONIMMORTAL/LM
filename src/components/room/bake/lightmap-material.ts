@@ -64,6 +64,16 @@ export interface ReceiverOptions {
     keepIblSpecular?: boolean;
     /** The multiscattering energy term (default true) */
     energy?: boolean;
+    /**
+     * Roll the baked light off on the print's upper half (map uv v > 0.5): the new-release stand.
+     * Its header LED strip (build_scene.py newrelease.header-led: an emissive box 8 mm above the
+     * header and a 5 W area light aimed back at it) bakes 25-30x the reference light onto the
+     * sign's face, a quarter of it clipped at the format's ceiling of 64, which turns the near-black
+     * print white, the dark green banner lime and its ETC1S noise into speckle on every tier
+     * (measured 2026-12-09). Above LM_ROLL_K the light rolls off smoothly toward LM_ROLL_C, so the
+     * face reads lit but correct; the shelves and covers below (v < 0.5) keep their light.
+     */
+    headerRolloff?: boolean;
 }
 
 function declarations(encoding: BakeShared["encoding"]): string {
@@ -71,6 +81,8 @@ function declarations(encoding: BakeShared["encoding"]): string {
 #define LM_E0 ${encoding.E0.toFixed(8)}
 #define LM_K ${encoding.K.toFixed(6)}
 uniform float uLmFlat;
+#define LM_ROLL_K 1.5
+#define LM_ROLL_C 3.0
 #ifdef LM_DYN
 uniform sampler2D uLmDyn;
 uniform float uG1;
@@ -91,6 +103,12 @@ const LIGHTS_CHUNK = /* glsl */ `
 		#ifdef LM_DYN
 			vec3 lmL = lmDecode( texture2D( uLmDyn, vLightMapUv ).rgb );
 			lmE += ( uG1 - 1.0 ) * lmL.r * uC1 + ( uG2 - 1.0 ) * lmL.g * uC2 + lmL.b * ( uC3 - uC3rest );
+		#endif
+		#if defined( LM_HEADER_ROLLOFF ) && defined( USE_MAP )
+			if ( vMapUv.y > 0.5 ) {
+				vec3 lmOver = max( lmE - LM_ROLL_K, 0.0 );
+				lmE = min( lmE, vec3( LM_ROLL_K ) ) + ( LM_ROLL_C - LM_ROLL_K ) * ( 1.0 - exp( -lmOver / ( LM_ROLL_C - LM_ROLL_K ) ) );
+			}
 		#endif
 		lmE = mix( lmE, vec3( 1.0 ), uLmFlat );
 		// baked light only: drop the live ambient, hemisphere and probe irradiance and the direct lights
@@ -155,9 +173,9 @@ export function lightmapTexture(texture: Texture): Texture {
     return texture;
 }
 
-/** The program cache key for a variant (one program per dyn/ibl/energy combination and bake) */
-export function receiverCacheKey(bakeHash: string, dyn: boolean, ibl: boolean, energy: boolean): string {
-    return `room-baked:${bakeHash}:${dyn ? "dyn" : "rest"}:${ibl ? "ibl" : "noibl"}:${energy ? "E" : "noE"}`;
+/** The program cache key for a variant (one program per dyn/ibl/energy/rolloff combination and bake) */
+export function receiverCacheKey(bakeHash: string, dyn: boolean, ibl: boolean, energy: boolean, headerRolloff = false): string {
+    return `room-baked:${bakeHash}:${dyn ? "dyn" : "rest"}:${ibl ? "ibl" : "noibl"}:${energy ? "E" : "noE"}${headerRolloff ? ":roll" : ""}`;
 }
 
 /**
@@ -170,13 +188,15 @@ export function patchReceiver(material: MeshStandardMaterial, uniforms: BakedUni
     material.lightMapIntensity = options.lightGain ?? 1;
     if (material.aoMap && options.aoGain != null) material.aoMapIntensity = options.aoGain;
     const defines: Record<string, unknown> = { ...(material.defines ?? {}) };
-    for (const name of ["LM_DYN", "LM_KEEP_IBL_SPECULAR", "LM_NO_ENERGY"]) delete defines[name];
+    for (const name of ["LM_DYN", "LM_KEEP_IBL_SPECULAR", "LM_NO_ENERGY", "LM_HEADER_ROLLOFF"]) delete defines[name];
     const dyn = !!options.dyn;
     const ibl = !!options.keepIblSpecular;
     const energy = options.energy !== false;
+    const rolloff = !!options.headerRolloff;
     if (dyn) defines.LM_DYN = "";
     if (ibl) defines.LM_KEEP_IBL_SPECULAR = "";
     if (!energy) defines.LM_NO_ENERGY = "";
+    if (rolloff) defines.LM_HEADER_ROLLOFF = "";
     material.defines = defines;
     const declared = declarations(options.encoding);
     const ao = aoChunk();
@@ -188,7 +208,7 @@ export function patchReceiver(material: MeshStandardMaterial, uniforms: BakedUni
         fragment = fragment.replace("#include <lights_fragment_maps>", LIGHTS_CHUNK).replace("#include <aomap_fragment>", ao);
         shader.fragmentShader = fragment;
     };
-    const key = receiverCacheKey(options.bakeHash, dyn, ibl, energy);
+    const key = receiverCacheKey(options.bakeHash, dyn, ibl, energy, rolloff);
     material.customProgramCacheKey = () => key;
     material.needsUpdate = true;
     return material;

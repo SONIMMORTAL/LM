@@ -10,7 +10,7 @@ import type { BakeManifestKey, BakeSlot, BakeTierManifest } from "./types.ts";
 export { BAKE_BASE, BASIS_PATH, BAKE_SHARED, BAKE_TIERS } from "./manifests.generated.ts";
 export type { BakeManifestKey, BakePart, BakeShared, BakeSlot, BakeTierBudget, BakeTierManifest, BakeUpgrade } from "./types.ts";
 
-/** Which packed manifest a tier runs: Mid splits phone and desktop; phones never get High (if one did, it would run High's) */
+/** Which packed manifest a tier runs: Mid splits phone and desktop; High is one manifest for both (a high-end phone on High loads the 4096 lightmap too: measured 135 MiB peak on the full tour, within its 160 MB budget) */
 export function bakeManifestKey(tier: QualityTier, isPhone: boolean): BakeManifestKey {
     if (tier === "low") return "low";
     if (tier === "mid") return isPhone ? "mid-phone" : "mid-desktop";

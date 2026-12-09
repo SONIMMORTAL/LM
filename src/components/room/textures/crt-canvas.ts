@@ -4,7 +4,7 @@
 import { CanvasTexture, LinearFilter, SRGBColorSpace, type Texture } from "three";
 import { sharedResource, swapToCurrent } from "@/lib/room/shared-resource";
 import type { RoomVideo } from "@/lib/room/videos";
-import { bodyFamily, displayFamily } from "./insert-canvas";
+import { bodyFamily, displayFamily, insertFontsLoaded } from "./insert-canvas";
 
 /**
  * The TV corner's printed and glowing bits, drawn at runtime:
@@ -286,11 +286,15 @@ export function holdCrtDecals(material: { map: Texture | null }, changed: () => 
     return release;
 }
 
-/** Paint the shared sheet again with the site's fonts, once (call after whenInsertFontsReady) */
+/**
+ * Paint the shared sheet again with the site's fonts, once they are really in (call after
+ * whenInsertFontsReady, and again when useLateInsertFonts says they arrived late): a wait that
+ * timed out paints with the fallback face and leaves the sheet free to be painted once more
+ */
 export function repaintCrtDecalsWithFonts(): void {
     const sheet = decalSheet.current;
     if (!sheet || sheet.withFonts) return;
-    sheet.withFonts = true;
+    sheet.withFonts = insertFontsLoaded();
     paintCrtDecals(sheet.texture.image as HTMLCanvasElement);
     sheet.texture.needsUpdate = true;
 }

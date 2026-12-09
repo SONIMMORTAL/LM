@@ -172,7 +172,7 @@ const PLAN_FIRST_MB = SPEC.tiers.plan_budgets.first_frame_mb; // low 2.5, mid_ph
 const TIER_BUDGETS = {
     low: { textureMB: 96, textureMBPhone: 64, maxTextureSize: 1024, firstFrameMB: 2.5, maxDrawCalls: 60, maxTriangles: 150000 },
     mid: { textureMB: 192, textureMBPhone: 128, maxTextureSize: 2048, firstFrameMB: 4, maxDrawCalls: 120, maxTriangles: 350000 },
-    high: { textureMB: 384, textureMBPhone: 128, maxTextureSize: 4096, firstFrameMB: 6, maxDrawCalls: 250, maxTriangles: 800000 },
+    high: { textureMB: 384, textureMBPhone: 160, maxTextureSize: 4096, firstFrameMB: 6, maxDrawCalls: 250, maxTriangles: 800000 },
 };
 {
     // keep the copy honest: the numbers above must still be in tier.ts

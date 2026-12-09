@@ -4,11 +4,13 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Vector2 } from "three";
+import { judgeSlow } from "@/lib/room/frame-pacing";
 import { tierDpr } from "@/lib/room/tier";
+import { probeCadence } from "../cadence";
 import { FILM_DEFAULTS, FilmPipeline, GradePipeline, type FilmFrame } from "../materials/postfx";
 import { FilmGuard, msaaSamples } from "../materials/postfxPolicy";
 import { filmDebugHook, useFilmStore } from "../materials/postfxSettings";
-import { selectBaked, useRoomStore, type RoomState } from "../store";
+import { deviceRatio, selectBaked, useRoomStore, type RoomState } from "../store";
 import { isContinuous } from "./Ticker";
 
 /**
@@ -28,9 +30,9 @@ import { isContinuous } from "./Ticker";
  *    would only cost time.
  *  - Draw calls: renderer.info accumulates over the whole frame (the scene plus the 10
  *    passes), so the debug overlay's count stays true.
- *  - In Auto, FilmGuard watches back-to-back frames; a GPU that can't hold 50 fps with the
- *    look on gets it switched off (the canvas rebuilds with its own antialiasing),
- *    remembered for that renderer.
+ *  - In Auto, FilmGuard watches back-to-back frames; a GPU that really can't hold 50 fps with
+ *    the look on (checked against the bare frame cadence, so a frame cap never counts) gets it
+ *    switched off for this visit (the canvas rebuilds with its own antialiasing).
  *  - A resize or DPR change resizes the targets on the next frame; a lost context is rebuilt
  *    by three on restore (the targets and programs re-initialise lazily).
  *
@@ -107,10 +109,10 @@ function FilmRenderer({ pipeline }: { pipeline: FilmPipeline }) {
         // MSAA and the bloom levels sized for the screen at the tier's full DPR: a glide's lower
         // DPR resizes the scene buffer but keeps its sample count, and draws into part of the bloom
         gl.getDrawingBufferSize(size);
-        const fullDpr = tierDpr(room.tier, window.devicePixelRatio)[1];
+        const fullDpr = tierDpr(room.tier, deviceRatio(room), room.isPhone)[1];
         const fullWidth = Math.floor(state.size.width * fullDpr);
         const fullHeight = Math.floor(state.size.height * fullDpr);
-        pipeline.setSize(size.x, size.y, fullWidth, fullHeight, msaaSamples(room.tier, fullWidth * fullHeight));
+        pipeline.setSize(size.x, size.y, fullWidth, fullHeight, msaaSamples(room.tier, fullWidth * fullHeight, room.isPhone));
 
         const l = look.current;
         const wanted = gradeFor(room);
@@ -134,15 +136,38 @@ function FilmRenderer({ pipeline }: { pipeline: FilmPipeline }) {
         frame.grainScale = state.viewport.dpr;
         pipeline.render(gl, state.scene, state.camera, frame);
 
-        const film = useFilmStore.getState();
-        if ((film.forced ?? film.choice) === "auto" && guard.state === "measuring" && guard.frame(performance.now(), isContinuous()) === "slow") {
-            // Once: the store change unmounts this and rebuilds the canvas without the look
-            film.markSlow(room.renderer);
-            if (room.debug) console.info("[room] film look off: under 50 fps with it on");
-        }
+        watchGuard(guard, room);
     }, 1);
 
     return null;
+}
+
+/**
+ * Auto's guard, once per rendered frame. Its "slow" is a candidate: the look goes off (for this
+ * visit) only when a bare-cadence probe shows the browser offering frames well faster than they
+ * were drawn. Under a frame cap (Low Power Mode, a battery saver, Energy Saver) the guard stands
+ * down instead and the look stays.
+ */
+function watchGuard(guard: FilmGuard, room: RoomState): void {
+    const film = useFilmStore.getState();
+    if ((film.forced ?? film.choice) !== "auto" || guard.state !== "measuring") return;
+    if (guard.frame(performance.now(), isContinuous()) !== "slow") return;
+    const renderer = room.renderer;
+    const debug = room.debug;
+    void probeCadence().then((cadence) => {
+        const judged = judgeSlow(guard.slowFps, cadence);
+        if (judged === "slow") {
+            // The store change unmounts this and rebuilds the canvas without the look
+            useFilmStore.getState().markSlow(renderer);
+            if (debug) console.info(`[room] grade off: ${guard.slowFps.toFixed(0)} fps with it on, the browser offers ${cadence?.hz.toFixed(0)}`);
+        } else if (judged === "unknown") {
+            guard.retry();
+            if (debug) console.info(`[room] grade check: no cadence reading, measuring again`);
+        } else {
+            guard.dismiss();
+            if (debug) console.info(`[room] grade kept: ${guard.slowFps.toFixed(0)} fps is ${judged}`);
+        }
+    });
 }
 
 /** The fade toward the view's grade: frame-rate independent, snapped under reduced motion */
@@ -180,18 +205,14 @@ function GradeRenderer({ pipeline }: { pipeline: GradePipeline }) {
         const room = useRoomStore.getState();
         gl.info.reset();
         gl.getDrawingBufferSize(size);
-        const fullDpr = tierDpr(room.tier, window.devicePixelRatio)[1];
+        const fullDpr = tierDpr(room.tier, deviceRatio(room), room.isPhone)[1];
         const pixels = Math.floor(state.size.width * fullDpr) * Math.floor(state.size.height * fullDpr);
-        pipeline.setSize(size.x, size.y, msaaSamples(room.tier, pixels));
+        pipeline.setSize(size.x, size.y, msaaSamples(room.tier, pixels, room.isPhone));
         const l = look.current;
         l.grade = stepGrade(l.grade, gradeFor(room), delta, room.reducedMotion, invalidate);
         pipeline.render(gl, state.scene, state.camera, l.grade);
 
-        const film = useFilmStore.getState();
-        if ((film.forced ?? film.choice) === "auto" && guard.state === "measuring" && guard.frame(performance.now(), isContinuous()) === "slow") {
-            film.markSlow(room.renderer);
-            if (room.debug) console.info("[room] grade off: under 50 fps with it on");
-        }
+        watchGuard(guard, room);
     }, 1);
 
     return null;

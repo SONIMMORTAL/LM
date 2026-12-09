@@ -1,18 +1,19 @@
 "use client";
 "use no memo";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Canvas, useFrame, useThree, type ComputeFunction, type RootState } from "@react-three/fiber";
 import { AdaptiveEvents } from "@react-three/drei";
 import { NeutralToneMapping } from "three";
+import { FrameMonitor, judgeSlow } from "@/lib/room/frame-pacing";
 import { DESKTOP_STATIONS } from "@/lib/room/stations";
-import { parseSavedDpr, SAVED_TIER_KEY, stepDown, TIER_BUDGETS, tierDpr, type QualityTier, type SavedDpr } from "@/lib/room/tier";
-import { textureMeter } from "../frame-stats";
+import { stepDown, TIER_BUDGETS, tierDpr, tierMovingDpr, type QualityTier } from "@/lib/room/tier";
+import { lastProbeGaveUpHeld, probeCadence } from "../cadence";
+import { renderDiag, textureMeter } from "../frame-stats";
 import { attachBakeRenderer } from "../bake/loaders";
 import { attachTextureMeter } from "../gpu-texture-meter";
 import { useFilmLookActive } from "../materials/postfxSettings";
-import { saveTier } from "../saved-tier";
-import { useRoomStore } from "../store";
+import { deviceRatio, useRoomStore } from "../store";
 import { RoomScene } from "./RoomScene";
 import { isContinuous } from "./Ticker";
 
@@ -23,22 +24,25 @@ export interface RoomCanvasProps {
     onContextLost: () => void;
     /** webglcontextrestored: RoomExperience clears the overlay; the canvas invalidates */
     onContextRestored: () => void;
-    /** Still too slow on Low at its floor DPR: RoomExperience offers the 2D home */
+    /** Really slow at the lowest DPR the tier may use, and nothing left to step down to on Auto: RoomExperience offers the 2D home */
     onLowFrameRate: () => void;
 }
 
 /** How much one runtime decline takes off the DPR before the tier itself steps down */
 const DPR_STEP = 0.25;
-/** The lowest DPR Low may fall to before only the 2D offer is left */
-const FLOOR_DPR = 0.75;
+/**
+ * After a verdict the cadence showed was a frame cap, or a probe that held the idle loops and still
+ * got no reading (a video rendering on every capped tick), don't probe again for this long
+ */
+const CAP_QUIET_MS = 15_000;
+/** After a probe that got no reading because the room never went still (it held nothing): a short wait */
+const UNKNOWN_QUIET_MS = 3_000;
 
-function readSavedDpr(renderer: string | null, tier: QualityTier): SavedDpr | null {
-    try {
-        return parseSavedDpr(localStorage.getItem(SAVED_TIER_KEY), renderer, tier);
-    } catch {
-        return null;
-    }
-}
+/**
+ * The still DPR the monitor had reached when it stepped High down to Mid this visit: the Mid
+ * canvas starts there (within its own range) instead of at its top. Read once by the next mount.
+ */
+let dprCarry: number | null = null;
 
 /**
  * Pointer → NDC against the canvas's own box. Events arrive from the stage (so the HUD and the
@@ -70,72 +74,88 @@ function setUpCanvas(state: RootState): void {
 type Verdict = (measuredMoving: boolean) => void;
 
 interface MonitorProps {
+    isPhone: boolean;
     onDecline: Verdict;
     onIncline: Verdict;
-    onSettled: () => void;
 }
 
 /**
- * The runtime performance monitor. drei's PerformanceMonitor assumes frames arrive back to
- * back; with frameloop="demand" the gaps between on-demand frames (idle, or the 30 fps
- * ambient clock) would read as a slow GPU. This one only samples while something has marked
- * the frames continuous (camera glides, crate flicks: Ticker's setContinuous), with drei's
- * defaults otherwise: 250 ms windows, 10 of them per verdict, 75% agreement, bounds [40, 60]
- * (or [60, 100] on screens above 100 Hz), and three flip-flops (a decline after an incline or
- * back) before it settles for good. Each verdict says which DPR its frames were drawn at.
+ * The runtime performance monitor (lib/room/frame-pacing FrameMonitor: samples only while frames
+ * are continuous). An incline acts at once. A decline is only a candidate: a bare-cadence probe
+ * (../cadence) runs first, and the decline acts only when the browser offers frames well faster
+ * than the room drew them (judgeSlow "slow"). Under a frame cap (iOS Low Power Mode's 30 fps,
+ * Android battery savers, Chrome's Energy Saver) nothing happens, and the monitor stays quiet for
+ * CAP_QUIET_MS. Nothing it decides is saved: it lasts this visit.
  */
-function RuntimeMonitor({ onDecline, onIncline, onSettled }: MonitorProps) {
-    const state = useRef({
-        windowStart: 0,
-        frames: 0,
-        averages: [] as number[],
-        /** Windows drawn at the regressed (moving) DPR */
-        movingWindows: 0,
-        refresh: 0,
-        flips: 0,
-        last: 0 as -1 | 0 | 1,
-        settled: false,
-    });
+function RuntimeMonitor({ isPhone, onDecline, onIncline }: MonitorProps) {
+    const monitor = useMemo(() => new FrameMonitor(isPhone), [isPhone]);
+    const latest = useRef({ onDecline, onIncline });
+    useEffect(() => {
+        latest.current = { onDecline, onIncline };
+    }, [onDecline, onIncline]);
+    const probing = useRef(false);
+    const quietUntil = useRef(0);
+    const alive = useRef(true);
+    useEffect(() => {
+        alive.current = true;
+        return () => {
+            alive.current = false;
+        };
+    }, []);
     useFrame(({ performance: perf }) => {
-        const s = state.current;
-        if (s.settled) return;
         const now = performance.now();
-        if (!isContinuous()) {
-            s.windowStart = 0;
+        const verdict = monitor.frame(now, isContinuous(), perf.current < 1);
+        if (!verdict) return;
+        if (verdict.direction > 0) {
+            latest.current.onIncline(verdict.measuredMoving);
             return;
         }
-        if (!s.windowStart) {
-            s.windowStart = now;
-            s.frames = 0;
+        if (probing.current) return;
+        if (now < quietUntil.current) {
+            renderDiag.monitor = `${verdict.fps.toFixed(0)} fps: frame cap or no reading, ignored`;
             return;
         }
-        s.frames++;
-        const elapsed = now - s.windowStart;
-        if (elapsed < 250) return;
-        const fps = (s.frames / elapsed) * 1000;
-        s.refresh = Math.max(s.refresh, fps);
-        s.averages.push(fps);
-        if (perf.current < 1) s.movingWindows++;
-        s.windowStart = now;
-        s.frames = 0;
-        if (s.averages.length < 10) return;
-        const [lower, upper] = s.refresh > 100 ? [60, 100] : [40, 60];
-        const low = s.averages.filter((value) => value < lower).length;
-        const high = s.averages.filter((value) => value >= upper).length;
-        const measuredMoving = s.movingWindows * 2 > s.averages.length;
-        s.averages = [];
-        s.movingWindows = 0;
-        const direction = low > 7.5 ? -1 : high > 7.5 ? 1 : 0;
-        if (direction === 0) return;
-        if (s.last !== 0 && direction !== s.last) s.flips++;
-        s.last = direction;
-        if (direction < 0) onDecline(measuredMoving);
-        else onIncline(measuredMoving);
-        if (s.flips >= 3) {
-            s.settled = true;
-            onSettled();
-        }
+        probing.current = true;
+        void probeCadence().then((cadence) => {
+            probing.current = false;
+            if (!alive.current) return;
+            const judged = judgeSlow(verdict.fps, cadence, monitor.lower());
+            renderDiag.monitor = `${verdict.fps.toFixed(0)} fps vs ${cadence ? cadence.hz.toFixed(0) : "?"} Hz: ${judged}`;
+            if (judged === "slow") latest.current.onDecline(verdict.measuredMoving);
+            // A cap, or no reading after holding the idle loops (a video playing under a cap
+            // renders on every tick): quiet for a while, so the probe doesn't keep pausing them.
+            // No reading because the room never went still cost nothing: try again soon
+            else quietUntil.current = performance.now() + (judged === "unknown" && !lastProbeGaveUpHeld() ? UNKNOWN_QUIET_MS : CAP_QUIET_MS);
+        });
     });
+    return null;
+}
+
+/** The canvas's DPR and drawing buffer for the debug overlay (plain assignments, every drawn frame) */
+function RenderDiagWriter({ still, moving, range }: { still: number; moving: number; range: [number, number] }) {
+    useFrame((state) => {
+        renderDiag.dpr = state.viewport.dpr;
+        renderDiag.bufferW = state.gl.domElement.width;
+        renderDiag.bufferH = state.gl.domElement.height;
+        renderDiag.still = still;
+        renderDiag.moving = moving;
+        renderDiag.range = range;
+    });
+    // ?debug=room: the cadence once the room has settled, and again whenever the tab comes back
+    // (Low Power Mode may have changed), so the overlay can say whether frames are capped
+    useEffect(() => {
+        if (!useRoomStore.getState().debug) return;
+        let timer = window.setTimeout(() => void probeCadence(), 2500);
+        const onVisibility = () => {
+            window.clearTimeout(timer);
+            if (!document.hidden) timer = window.setTimeout(() => void probeCadence(), 1000);
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => {
+            window.clearTimeout(timer);
+            document.removeEventListener("visibilitychange", onVisibility);
+        };
+    }, []);
     return null;
 }
 
@@ -192,73 +212,67 @@ function ContextGuard({ onLost, onRestored }: { onLost: () => void; onRestored: 
 
 /**
  * The one WebGL context: frameloop "demand" (Ticker decides when to draw), the tier's DPR
- * range and antialiasing, Khronos neutral tone mapping (album art keeps its colours), no
- * stencil, opaque. A runtime monitor steps down the DPR its slow frames were drawn at (the
- * moving one during glides, else the still one), then (when quality is "auto") the tier,
- * saving the tier and both DPR ceilings for this GPU; AdaptiveEvents pauses raycasting while the camera glides;
- * context loss is reported through the props. RoomExperience keys this component by tier,
- * so tier-level settings (antialias) only need reading once on mount.
+ * range for this device (lib/room/tier tierDpr: phones draw more of their own pixels) and
+ * antialiasing, Khronos neutral tone mapping (album art keeps its colours), no stencil, opaque.
+ * The runtime monitor lowers the DPR its really slow frames were drawn at (the moving one during
+ * glides, else the still one), then, on Auto at High, steps the tier to Mid; on Auto at Mid, or
+ * on a tier the visitor picked, it never goes below the tier's own floor and only the 2D offer is
+ * left. A frame cap is never read as slowness (RuntimeMonitor), and nothing is saved: every
+ * visit starts from the device's default again. AdaptiveEvents pauses raycasting while the
+ * camera glides; context loss is reported through the props. RoomExperience keys this component
+ * by tier, so tier-level settings (antialias) only need reading once on mount.
  */
 export function RoomCanvas({ eventSource, onContextLost, onContextRestored, onLowFrameRate }: RoomCanvasProps) {
     const tier = useRoomStore((state) => state.tier);
+    const isPhone = useRoomStore((state) => state.isPhone);
     const budget = TIER_BUDGETS[tier];
-    const deviceRatio = typeof window === "undefined" ? 1 : window.devicePixelRatio;
-    const [min, max] = tierDpr(tier, deviceRatio);
-    // The runtime ceilings, still and moving: the tier's best for this screen, or where an
-    // earlier visit on this GPU settled
-    const [saved] = useState(() => (useRoomStore.getState().quality === "auto" ? readSavedDpr(useRoomStore.getState().renderer, tier) : null));
-    const [ceiling, setCeiling] = useState(() => saved?.still ?? max);
-    const [movingCeiling, setMovingCeiling] = useState(() => saved?.moving ?? budget.movingDpr);
-    const still = Math.max(Math.min(min, FLOOR_DPR), Math.min(ceiling, max));
-    const moving = Math.max(Math.min(min, FLOOR_DPR), Math.min(still, budget.movingDpr, movingCeiling));
-    // The moving DPR never goes below the next tier's own; past that, the tier steps down
-    const movingFloor = tier === "low" ? FLOOR_DPR : TIER_BUDGETS[stepDown(tier) as QualityTier].movingDpr;
+    const dprCap = useRoomStore((state) => state.dprCap);
+    const [min, max] = tierDpr(tier, deviceRatio({ dprCap }), isPhone);
+    const tierMoving = tierMovingDpr(tier, isPhone);
+    // The runtime ceilings, still and moving: the tier's best for this screen, or (after the
+    // monitor stepped High down to Mid this visit) where High had got to
+    const [ceiling, setCeiling] = useState(() => {
+        const carried = dprCarry;
+        dprCarry = null;
+        return carried ?? max;
+    });
+    const [movingCeiling, setMovingCeiling] = useState(tierMoving);
+    const still = Math.max(min, Math.min(ceiling, max));
+    // The moving DPR never goes below the next tier's own (Low: its own)
+    const movingFloor = Math.min(tierMoving, tier === "low" ? tierMoving : tierMovingDpr(stepDown(tier) as QualityTier, isPhone));
+    const moving = Math.max(Math.min(movingFloor, still), Math.min(still, tierMoving, movingCeiling));
 
-    const remember = (next: SavedDpr) => {
-        const state = useRoomStore.getState();
-        if (state.quality === "auto") saveTier(state.renderer, state.tier, next);
-    };
+    /** Auto at High, at its floor and still really slow: Mid for the rest of this visit */
     const stepTierDown = (): boolean => {
         const state = useRoomStore.getState();
-        if (state.quality !== "auto" || state.tier === "low") return false;
-        const lower = stepDown(state.tier) as QualityTier;
-        saveTier(state.renderer, lower);
-        state.setTier(lower, "runtime: low frame rate");
+        if (state.quality !== "auto" || state.tier !== "high") return false;
+        dprCarry = still;
+        state.setTier("mid", "runtime: slow frames at high");
         return true;
     };
 
-    // Lower the DPR the slow frames were drawn at; when that one is at its floor, the tier
+    // Lower the DPR the slow frames were drawn at; when that one is at its floor, the tier (Auto,
+    // High only); past that, the 2D offer
     const decline = (measuredMoving: boolean) => {
         if (measuredMoving) {
             if (moving - DPR_STEP >= movingFloor - 1e-3) {
                 setMovingCeiling(moving - DPR_STEP);
-                remember({ still, moving: moving - DPR_STEP });
                 return;
             }
         } else if (still - DPR_STEP >= min - 1e-3) {
             setCeiling(still - DPR_STEP);
-            remember({ still: still - DPR_STEP, moving: Math.min(moving, still - DPR_STEP) });
             return;
         }
         if (stepTierDown()) return;
-        // Low at its floor: only the 2D offer is left
-        if (still > FLOOR_DPR) setCeiling(FLOOR_DPR);
-        else onLowFrameRate();
+        onLowFrameRate();
     };
     const incline = (measuredMoving: boolean) => {
         if (measuredMoving) {
-            if (moving < Math.min(still, budget.movingDpr)) {
-                const next = Math.min(budget.movingDpr, moving + DPR_STEP);
-                setMovingCeiling(next);
-                remember({ still, moving: next });
-            }
+            if (moving < Math.min(still, tierMoving)) setMovingCeiling(Math.min(tierMoving, moving + DPR_STEP));
         } else if (still < max) {
-            const next = Math.min(max, still + DPR_STEP);
-            setCeiling(next);
-            remember({ still: next, moving });
+            setCeiling(Math.min(max, still + DPR_STEP));
         }
     };
-    const settled = () => remember({ still, moving });
 
     // A camera glide (performance.regress) draws at the moving DPR; the prop says so too
     const [regressed, setRegressed] = useState(false);
@@ -289,8 +303,9 @@ export function RoomCanvas({ eventSource, onContextLost, onContextRestored, onLo
             aria-hidden
         >
             <TierDpr still={still} moving={moving} onRegressed={setRegressed} />
+            <RenderDiagWriter still={still} moving={moving} range={[min, max]} />
             <AdaptiveEvents />
-            <RuntimeMonitor onDecline={decline} onIncline={incline} onSettled={settled} />
+            <RuntimeMonitor isPhone={isPhone} onDecline={decline} onIncline={incline} />
             <ContextGuard onLost={onContextLost} onRestored={onContextRestored} />
             <RoomScene />
         </Canvas>

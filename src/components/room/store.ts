@@ -175,8 +175,12 @@ export interface RoomSetup {
     portrait: boolean;
     tier: QualityTier;
     tierReason: string;
+    /** Where Auto starts this device: what Auto in the Quality menu goes back to */
+    autoTier: QualityTier;
     quality: QualityChoice;
     renderer: string | null;
+    /** The highest canvas DPR this device gets on any tier (older Androids), null for the tier's own */
+    dprCap: number | null;
     reducedMotion: boolean;
     debug: boolean;
     /** The deep link the visit arrived on */
@@ -194,6 +198,8 @@ export interface RoomState {
     /** Portrait viewport: phone framing, bottom sheet. Kept current on resize */
     portrait: boolean;
     renderer: string | null;
+    /** The highest canvas DPR this device gets on any tier (lib/room/device-class deviceDprCap), null for the tier's own */
+    dprCap: number | null;
     debug: boolean;
     /** The black book's pages (gallery prints) */
     blackbook: BlackBook;
@@ -211,6 +217,8 @@ export interface RoomState {
     // ── Quality ───────────────────────────────────────────────────
     tier: QualityTier;
     tierReason: string;
+    /** Where Auto starts this device (lib/room/device-class) */
+    autoTier: QualityTier;
     /** The Quality menu's selection; "auto" lets the runtime monitor move the tier */
     quality: QualityChoice;
     reducedMotion: boolean;
@@ -440,6 +448,7 @@ const INITIAL: Data = {
     isPhone: false,
     portrait: false,
     renderer: null,
+    dprCap: null,
     debug: false,
     blackbook: buildBlackBook(),
     magazine: buildMagazine(),
@@ -449,6 +458,7 @@ const INITIAL: Data = {
     videosStatus: "idle",
     tier: "mid",
     tierReason: "",
+    autoTier: "mid",
     quality: "auto",
     reducedMotion: false,
     introDone: false,
@@ -1435,4 +1445,10 @@ export function playRoomSfx(kind: RoomSfx): void {
     if (kind === "flip") playCrateFlipSfx();
     else if (kind === "clunk") playVhsClunkSfx();
     else playNeedleDropSfx();
+}
+
+/** The device pixel ratio the tier ranges are capped by: the screen's own, or lower on older Androids (store dprCap) */
+export function deviceRatio(state: Pick<RoomState, "dprCap">): number {
+    const ratio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+    return state.dprCap ? Math.min(ratio, state.dprCap) : ratio;
 }

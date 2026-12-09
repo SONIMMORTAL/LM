@@ -176,7 +176,7 @@ export const BAKE_BUDGETS: Record<BakeManifestKey, BakeTierBudget> = {
     "planFirstFrameMB": 6,
     "tierBudgets": {
       "textureMB": 384,
-      "textureMBPhone": 128,
+      "textureMBPhone": 160,
       "maxTextureSize": 4096,
       "firstFrameMB": 6,
       "maxDrawCalls": 250,
