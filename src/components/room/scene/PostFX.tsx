@@ -7,6 +7,7 @@ import { Vector2 } from "three";
 import { judgeSlow } from "@/lib/room/frame-pacing";
 import { tierDpr } from "@/lib/room/tier";
 import { probeCadence } from "../cadence";
+import { roomGradeLevel } from "../materials/gradeLevel";
 import { FILM_DEFAULTS, FilmPipeline, GradePipeline, type FilmFrame } from "../materials/postfx";
 import { FilmGuard, msaaSamples } from "../materials/postfxPolicy";
 import { filmDebugHook, useFilmStore } from "../materials/postfxSettings";
@@ -197,6 +198,8 @@ function GradeRenderer({ pipeline }: { pipeline: GradePipeline }) {
         return () => {
             info.autoReset = autoReset;
             info.reset();
+            // No grade pass any more: nothing compensates for one
+            roomGradeLevel.value = -1;
             invalidate();
         };
     }, [gl, invalidate]);
@@ -210,6 +213,8 @@ function GradeRenderer({ pipeline }: { pipeline: GradePipeline }) {
         pipeline.setSize(size.x, size.y, msaaSamples(room.tier, pixels, room.isPhone));
         const l = look.current;
         l.grade = stepGrade(l.grade, gradeFor(room), delta, room.reducedMotion, invalidate);
+        // What must come through the pass unchanged (the cashier's ink) compensates by this much
+        roomGradeLevel.value = l.grade;
         pipeline.render(gl, state.scene, state.camera, l.grade);
 
         watchGuard(guard, room);

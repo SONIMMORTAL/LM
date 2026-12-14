@@ -77,6 +77,8 @@ const FACE_Z = UNIT_Z + UNIT_D / 2 + 0.004;
 const TRAY_X = [-0.19, 0, 0.19] as const;
 const TRAY_Y = 0.33;
 const TRAY_TRAVEL = 0.14;
+/** Low only: how far the camera can be (metres) and a disc in an open drawer still be drawn */
+const DISC_SIGHT = 6;
 /** Where a disc sits in an open tray, relative to the tray front */
 const TRAY_WELL_Z = -0.072;
 
@@ -1184,7 +1186,10 @@ function createStereoKit(print: RoomTextureSizes["stereoPrint"]): StereoKit {
         cones.instanceMatrix.needsUpdate = true;
     };
 
-    const placeTraysAndDiscs = (loaded: number, discInFlight: boolean) => {
+    /** The changer's drawers, for the camera's distance to them */
+    const changerAt = new Vector3(UNIT_X, BASE_Y + TRAY_Y, FACE_Z);
+
+    const placeTraysAndDiscs = (loaded: number, discInFlight: boolean, discsInSight = true) => {
         let shown = discInFlight ? 1 : 0;
         for (let slot = 0; slot < TRAY_X.length; slot += 1) {
             dummy.position.copy(trayFront(slot));
@@ -1192,7 +1197,10 @@ function createStereoKit(print: RoomTextureSizes["stereoPrint"]): StereoKit {
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
             trays.setMatrixAt(slot, dummy.matrix);
-            const show = slot < loaded && !(discInFlight && slot === 0);
+            // A disc in a shut drawer lies 7 cm behind the unit's face, inside the body: nothing of it
+            // can be seen, so it isn't drawn (a returning visitor's changer cost the room a draw call
+            // for nothing, the one the Low tier needs for the cashier)
+            const show = slot < loaded && !(discInFlight && slot === 0) && trayOpen[slot] > 0 && discsInSight;
             if (show) {
                 shown += 1;
                 dummy.position.y += 0.0016;
@@ -1206,7 +1214,7 @@ function createStereoKit(print: RoomTextureSizes["stereoPrint"]): StereoKit {
         }
         trays.instanceMatrix.needsUpdate = true;
         discs.instanceMatrix.needsUpdate = true;
-        // Every instance hidden (an empty changer, nothing in flight): no draw call for nothing
+        // Every instance hidden (an empty changer or every drawer shut, nothing in flight): no draw call for nothing
         discs.visible = shown > 0;
     };
 
@@ -1335,7 +1343,11 @@ function createStereoKit(print: RoomTextureSizes["stereoPrint"]): StereoKit {
                 if (settled(trayOpen[slot], target, 5e-4)) trayOpen[slot] = target;
                 else busy = true;
             }
-            placeTraysAndDiscs(state.discs.length, discInFlight);
+            // On Low, a disc in a drawer left open is drawn from the stations round the unit (all within
+            // 4.2 m) and not from across the room (8.4 m: a line a pixel tall), where its draw call would
+            // be the one over the tier's 60 while a hotspot is lit
+            const discsInSight = state.tier !== "low" || camera.position.distanceToSquared(changerAt) < DISC_SIGHT * DISC_SIGHT;
+            placeTraysAndDiscs(state.discs.length, discInFlight, discsInSight);
 
             return busy;
         },

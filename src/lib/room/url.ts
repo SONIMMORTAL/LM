@@ -160,6 +160,26 @@ export function isSameThing(a: RoomRoute, b: RoomRoute): boolean {
     return THING_KEYS.every((key) => (a[key] ?? null) === (b[key] ?? null));
 }
 
+/**
+ * How the address bar follows a move from `previous` to `route` (RoomExperience syncHistory):
+ *  - "replace" for the opening move off the shutter (a phone's visit opens at New releases: its
+ *    address becomes /?view=shelf with no entry of its own, so the browser's Back still leaves the
+ *    site from the landing), and for a move within the same thing (a page turned, another colour)
+ *  - "back" when stepping up to the entry just behind this one (`behind`), so the room's Back and
+ *    the browser's walk the same stack; stepping up with nothing of ours behind it replaces
+ *  - "push" for anything else: a move deeper, or across
+ */
+export type HistoryWrite = "push" | "replace" | "back";
+
+export function historyMode(move: { previous: RoomRoute; route: RoomRoute; fromEntrance: boolean; behind: RoomRoute | null }): HistoryWrite {
+    const { previous, route, fromEntrance, behind } = move;
+    if (fromEntrance) return "replace";
+    if (isSameThing(previous, route)) return "replace";
+    const parent = parentRoute(previous);
+    if (parent && sameRoute(route, parent)) return behind && sameRoute(behind, route) ? "back" : "replace";
+    return "push";
+}
+
 /** The on/off switches in the query string, read once by the gate */
 export interface RoomFlags {
     /** ?room=1 turns the room on (and remembers it), ?room=0 turns it off (and forgets) */

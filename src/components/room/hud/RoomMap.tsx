@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { MAGAZINE_CREW } from "@/lib/room/magazine";
+import { CASHIER_LABEL } from "@/lib/room/cashier/line";
 import { LIVE_ZONES, STATION_LABELS, type ZoneId } from "@/lib/room/stations";
 import { selectNewReleases, useRoomStore } from "../store";
 import { POSTER_ART } from "../textures/poster-layout";
@@ -24,7 +25,8 @@ const heading = "mt-3 px-2.5 font-mono text-[9px] font-bold uppercase tracking-[
  * from "shelf"), per crate item (store.inspect), per garment and accessory (store.pickProduct,
  * straight to its card), per video (store.selectVideo, then Play in the panel), and the black
  * book and the magazine (open, or straight into the reader), the art on the walls (the poster
- * lightbox, which steps through every piece), with the crew in the magazine:
+ * lightbox, which steps through every piece), the cashier (he says his line, read out by the
+ * live region), with the crew in the magazine:
  * The Crew and each member's feature open the reader at that article. Keyboard and
  * screen-reader visitors reach every play, buy, read and watch through this and the panels;
  * the canvas is aria-hidden.
@@ -40,6 +42,7 @@ export function RoomMap() {
     const productId = useRoomStore((state) => state.rack.productId);
     const videos = useRoomStore((state) => state.videos);
     const videoId = useRoomStore((state) => state.tv.videoId);
+    const cashierHere = useRoomStore((state) => state.cashier.status === "ready");
     const goTo = useRoomStore((state) => state.goTo);
     const inspect = useRoomStore((state) => state.inspect);
     const [open, setOpen] = useState(false);
@@ -59,6 +62,12 @@ export function RoomMap() {
     const pull = (id: string) => {
         useRoomStore.getState().selectVideo(id);
         focusCard();
+    };
+    /** The keyboard's tap on the cashier: over to the new releases if the visitor is elsewhere, and he says his line */
+    const askCashier = () => {
+        const state = useRoomStore.getState();
+        if (state.station !== "shelf" || state.inspectSlug) state.goTo("shelf");
+        state.tapCashier();
     };
 
     return (
@@ -89,6 +98,14 @@ export function RoomMap() {
                         </button>
                     </li>
                 ))}
+                {/* His only keyboard and screen-reader access (the canvas is aria-hidden): here with the places, not inside a list that can be empty */}
+                {cashierHere && (
+                    <li>
+                        <button type="button" onClick={askCashier} className={linkClass}>
+                            {CASHIER_LABEL} <span className="text-[#61675E]">· behind the counter</span>
+                        </button>
+                    </li>
+                )}
             </ul>
             {newReleases.length > 0 && (
                 <>

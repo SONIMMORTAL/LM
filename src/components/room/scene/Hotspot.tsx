@@ -25,6 +25,8 @@ export interface HotspotProps {
     /** Makes the label a real link (a placeholder at its own station): `href` plus the click handler */
     labelLink?: { href: string; text: string; onFollow: () => void };
     disabled?: boolean;
+    /** Still takes the pointer, but shows neither its label nor its brackets (the cashier while he moves or speaks) */
+    quiet?: boolean;
     /** Visible geometry that should get the hover rim. Rendered as-is in the parent's space (not moved to `position`) */
     children?: ReactNode;
 }
@@ -103,6 +105,7 @@ export function Hotspot({
     labelMode = "hover",
     labelLink,
     disabled = false,
+    quiet = false,
     children,
 }: HotspotProps) {
     const hovered = useRoomStore((state) => state.hoveredId === id);
@@ -156,7 +159,7 @@ export function Hotspot({
         onSelect();
     };
 
-    const showLabel = !disabled && (labelMode === "always" || hovered || Boolean(labelLink));
+    const showLabel = !disabled && !quiet && (labelMode === "always" || hovered || Boolean(labelLink));
     const labelAt: [number, number, number] = labelOffset ? [labelOffset[0], labelOffset[1], labelOffset[2]] : [0, h / 2 + 0.12, 0];
 
     return (
@@ -164,7 +167,7 @@ export function Hotspot({
             {children}
             <group position={[position[0], position[1], position[2]]} rotation={rotation ? [rotation[0], rotation[1], rotation[2]] : undefined}>
                 <mesh geometry={geometry} material={materials.proxy} onPointerOver={onOver} onPointerOut={onOut} onClick={onClick} />
-                {hovered && !disabled && <lineSegments geometry={brackets} material={materials.rim} raycast={noRaycast} renderOrder={10} />}
+                {hovered && !disabled && !quiet && <lineSegments geometry={brackets} material={materials.rim} raycast={noRaycast} renderOrder={10} />}
                 {showLabel && (
                     <Html position={labelAt} center zIndexRange={[30, 0]} pointerEvents={labelLink ? "auto" : "none"}>
                         {labelLink ? (

@@ -339,7 +339,9 @@ export function Rack() {
         if (here || !textures) return;
         const timer = window.setTimeout(() => {
             textures.releaseSharp();
-            invalidate();
+            // (asleep, nothing is drawn: the next frame after waking draws without them. A room that
+            // fell asleep before this timer, a phone at New releases, drew a frame here: the idle rule)
+            if (!useRoomStore.getState().asleep) invalidate();
         }, SHARP_RELEASE_MS);
         return () => window.clearTimeout(timer);
     }, [here, textures, invalidate]);

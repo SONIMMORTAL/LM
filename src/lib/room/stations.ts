@@ -470,6 +470,73 @@ function displayBounds(pad: number): Box {
     };
 }
 
+// ── The cashier ────────────────────────────────────────────────────────────────
+
+/**
+ * The cashier (scene/Cashier, lib/room/cashier): a 1.45 m kid who tends the new releases. He has
+ * two posts, tied to where the visitor is: at the stand behind the counter's return while the
+ * visitor is at New releases, and at the open end of the counter by the clothing rack the rest of
+ * the time, full height on the real floor. He walks between them round the end of the return.
+ *
+ * `step` is a stage trick, and nothing draws it: behind a 1.05 m counter a 1.45 m kid is a head
+ * and nothing else, with his hands (so every gesture) under the top. Behind the return he stands
+ * on a step this high, a milk crate's, so he shows from the belly up. No station's camera can see
+ * the floor back there (tests/room-cashier.test.mts walks the sight lines). Set it to 0 for the
+ * honest head-only version.
+ */
+export const CASHIER = {
+    /** Soles to the top of the hair; drawn at scale 1 */
+    height: 1.45,
+    /** His axis at each post and the corner between them, [x, z] */
+    roomPost: [-2.85, -0.62] as readonly [number, number],
+    waypoint: [-3.25, 0.1] as readonly [number, number],
+    standPost: [-3.25, 0.81] as readonly [number, number],
+    /** The step behind the return, and the stretch of z over which he climbs it */
+    step: 0.28,
+    stepFrom: 0.15,
+    stepTo: 0.45,
+    /** The standing clips' soles sit about 2 cm under his origin */
+    lift: 0.02,
+    /** Half his width, shoulders and baggy jeans: what the path keeps off the counter and the rail */
+    radius: 0.22,
+    /** Where he stares off to: the TV, and the clothes on the rail beside him */
+    stareTv: [CRT.base[0], 0.9, CRT.base[2]] as Vec3,
+    stareRack: [RACK_RAIL.x, 1.3, -0.9] as Vec3,
+    /** The camera comes no closer than this to his axis without him stepping out of the picture (the accessory wall's shot stands beside his room post) */
+    cameraClearance: 0.55,
+} as const;
+
+/** How high the floor under him is at `z` along his path: 0 in the room, CASHIER.step behind the return */
+export function cashierStepHeight(z: number): number {
+    return CASHIER.step * smooth((z - CASHIER.stepFrom) / (CASHIER.stepTo - CASHIER.stepFrom));
+}
+
+/**
+ * The New releases camera (desktops, tablets and phones held sideways; a portrait phone looks
+ * along it). Square on to the stand the cashier can't be seen at all: the stand's top is at
+ * 1.67 m and he is 1.45 m. So the shot swings `turn` round the stand toward the room, from where
+ * the stand still reads and he stands beside it.
+ */
+export const SHELF_COUNTER_SHOT = { turn: 26 * DEG, distance: 1.45, above: 0.58 } as const;
+
+/** The counter shot's pose: SHELF_COUNTER_SHOT from the stand's base, looking a little right of its middle */
+export const SHELF_COUNTER_POSE: StationPose = (() => {
+    const yaw = NEW_RELEASE_DISPLAY.yaw + SHELF_COUNTER_SHOT.turn;
+    const [x, y, z] = NEW_RELEASE_DISPLAY.base;
+    return {
+        position: [x + Math.sin(yaw) * SHELF_COUNTER_SHOT.distance, y + SHELF_COUNTER_SHOT.above, z + Math.cos(yaw) * SHELF_COUNTER_SHOT.distance],
+        target: displayToWorld([0.13, 0.33, 0.02]),
+    };
+})();
+
+/**
+ * The stand square on at standing height, a little above it: all four shelves and the header
+ * fill most of the frame. A portrait phone's close-up (sub-shot "shelf-near"), one tap in from
+ * the counter shot, where a release is big enough to tap. It was the station's only shot before
+ * the cashier.
+ */
+export const SHELF_NEAR_POSE: StationPose = { position: displayToWorld([0, 0.56, 1.3]), target: displayToWorld([0, 0.33, 0.02]) };
+
 // ── Desktop stations ───────────────────────────────────────────────────────────
 
 /** The TV corner's shots look the way the screen faces, back toward it */
@@ -490,8 +557,8 @@ export const DESKTOP_STATIONS: Record<StationId, StationPose> = {
     overview: { position: [0, 1.75, 4.6], target: [0, 1.1, -1.0] },
     // Close enough that the box fills the frame; its front turns to face this (CRATE_YAW)
     crate: { position: [2.75, 1.22, 1.05], target: [3.42, 0.62, 0.58] },
-    // Square on to the counter display at standing height, a little above it: all four shelves and the header fill most of the frame
-    shelf: { position: displayToWorld([0, 0.56, 1.3]), target: displayToWorld([0, 0.33, 0.02]) },
+    // The counter shot (SHELF_COUNTER_POSE): the stand from 26° round toward the room, the cashier beside it
+    shelf: SHELF_COUNTER_POSE,
     stereo: { position: [0, 1.2, -1.2], target: [0, 0.9, -3.1] },
     // The tower full height right of centre, the TV's whole screen beside it clear of the panel
     dvd: { position: add(add(DVD_SHOT_CENTRE, TV_FRONT, 2.65), [0, 0.22, 0]), target: DVD_SHOT_CENTRE },
@@ -603,7 +670,7 @@ export function phoneFrame(zone: ZoneId): PhoneFrame {
  * Closer shots within a zone: the TV head-on while a video plays, the open black book and
  * magazine from the couch, and a garment on the rail turned toward you or close up.
  */
-export type SubShot = "tv-watch" | "book" | "mag" | "rack-turned" | "rack-closeup";
+export type SubShot = "tv-watch" | "book" | "mag" | "rack-turned" | "rack-closeup" | "shelf-near";
 
 export interface ShotRequest {
     station: ZoneId;
@@ -652,18 +719,36 @@ const PHONE_PADDING_SHEET: PhonePadding = { paddingTop: 0.14, paddingBottom: 0.4
 const PHONE_PADDING_BAR: PhonePadding = { paddingTop: 0.14, paddingBottom: 0.22, paddingLeft: 0.06, paddingRight: 0.06 };
 /** The counter display: under the bar and its chips, clear of the player pill, as big as the band allows (a lifted item's sheet covers its foot) */
 const PHONE_PADDING_DISPLAY: PhonePadding = { paddingTop: 0.13, paddingBottom: 0.14, paddingLeft: 0.06, paddingRight: 0.06 };
+/**
+ * The counter shot on a portrait phone: the stand and the cashier beside it, in the lower middle
+ * of the screen: the wall's posters and his speech bubble's room over his head, and only a strip
+ * of the counter's dark front between the stand's foot and the dock
+ */
+const PHONE_PADDING_COUNTER: PhonePadding = { paddingTop: 0.27, paddingBottom: 0.13, paddingLeft: 0.04, paddingRight: 0.04 };
 /** Over the stereo's short sheet (now playing with the transport in it) */
 const PHONE_PADDING_STEREO: PhonePadding = { paddingTop: 0.14, paddingBottom: 0.36, paddingLeft: 0.06, paddingRight: 0.06 };
 
-/** Each zone's phone band where its panel isn't the default's */
+/** Each zone's phone band where its panel isn't the default's (New releases has its own two shots: zoneShot) */
 const PHONE_PADDING: Partial<Record<ZoneId, PhonePadding>> = {
-    shelf: PHONE_PADDING_DISPLAY,
     stereo: PHONE_PADDING_STEREO,
     tv: PHONE_PADDING_TALL_SHEET,
     dvd: PHONE_PADDING_TALL_SHEET,
     table: PHONE_PADDING_SHEET,
     accessories: PHONE_PADDING_BAR,
 };
+
+/**
+ * What a portrait phone frames at the counter shot: the stand, and a box round the cashier at his
+ * stand post from the counter top to over his head (he stands on CASHIER.step there)
+ */
+export const SHELF_COUNTER_FRAME: PhoneFrame = (() => {
+    const stand = orientedCorners(PHONE_FRAMES.shelf as OrientedBox);
+    const [x, z] = CASHIER.standPost;
+    const post = boxCorners({ min: [x - 0.2, COUNTER_TOP_Y + 0.03, z - 0.2], max: [x + 0.2, CASHIER.step + CASHIER.height, z + 0.2] });
+    const corners = [...stand, ...post];
+    const mid = (axis: 0 | 1 | 2) => (Math.min(...corners.map((c) => c[axis])) + Math.max(...corners.map((c) => c[axis]))) / 2;
+    return { centre: [mid(0), mid(1), mid(2)], corners };
+})();
 
 /**
  * Desktop focal offsets for stations whose panel sits bottom-left over the canvas (the video
@@ -750,7 +835,38 @@ export function zoneShot(request: ShotRequest): ZoneShot {
             frame: frameOf({ centre: [x, 1.36, z], half: [0.08, 0.5, 0.54], yaw: 0 }),
         };
     }
+    if (station === "shelf") {
+        // The phone's close-up, exactly the station's shot before the cashier
+        if (sub === "shelf-near") return { pose: SHELF_NEAR_POSE, focalX: 0, frame: phoneFrame("shelf"), padding: PHONE_PADDING_DISPLAY };
+        return { pose: SHELF_COUNTER_POSE, focalX: 0, frame: SHELF_COUNTER_FRAME, padding: PHONE_PADDING_COUNTER };
+    }
     return { pose: DESKTOP_STATIONS[station], focalX: STATION_FOCAL_X[station] ?? 0, frame: phoneFrame(station), padding: PHONE_PADDING[station] };
+}
+
+// ── Where a visit starts, and the phone's two New releases shots ───────────────
+
+/**
+ * The station a plain visit opens at once the shutter is up. Phones (the HUD's phone layouts:
+ * narrower than 640 px, or shorter than 500 px held sideways) open at New releases, where the
+ * cashier is: from a portrait phone's overview the counter is off the left edge of the screen.
+ * Tablets and desktops open at the overview. A deep link never comes through here.
+ */
+export function startStation(isPhone: boolean, width: number, height: number): "overview" | "shelf" {
+    return isPhone && (width < 640 || height < 500) ? "shelf" : "overview";
+}
+
+/**
+ * New releases on a portrait phone has two shots: the counter shot (the stand and the cashier,
+ * the stand about a third of the screen wide) and the close-up one tap in ("shelf-near", where a
+ * release can be tapped). `near` is the store's shelfNear. Everywhere else the station has one shot.
+ */
+export function shelfSubShot(near: boolean, isPhone: boolean, portrait: boolean): SubShot | null {
+    return near && isPhone && portrait ? "shelf-near" : null;
+}
+
+/** The counter shot on a portrait phone: a tap on the stand steps in rather than lifting a release */
+export function shelfIsWide(station: StationId, near: boolean, isPhone: boolean, portrait: boolean): boolean {
+    return station === "shelf" && isPhone && portrait && !near;
 }
 
 /** Where the camera may go: inside the room plus the street in front of the shutter */

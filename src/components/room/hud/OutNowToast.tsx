@@ -94,6 +94,8 @@ export function OutNowToast() {
                     key="out-now"
                     aria-label={`Out now: ${item.title} by ${item.artist}`}
                     data-room-ui
+                    // The cashier's speech bubble keeps clear of this card (hud/CashierBubble)
+                    data-cashier-avoid
                     initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -18, scale: 0.97 }}
                     animate={reducedMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
                     exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -12, scale: 0.97 }}

@@ -15,6 +15,7 @@ import {
     stationForView,
     isRoomView,
     type RoomRoute,
+    historyMode,
 } from '../src/lib/room/url.ts';
 
 describe('parseRoomUrl / serializeRoomUrl', () => {
@@ -208,5 +209,40 @@ describe('the new releases on the counter (?view=shelf)', () => {
         assert.equal(canonicalFallback({ view: 'shelf', item: 'god-is-good' }), '/music/god-is-good');
         assert.equal(canonicalFallback({ view: 'shelf', item: 'munchies' }), '/videos?v=rYld-JB5zLY');
         assert.equal(canonicalFallback({ view: 'shelf' }), '/music');
+    });
+});
+
+describe('how the address bar follows a move (historyMode)', () => {
+    const overview: RoomRoute = { view: null };
+    const shelf: RoomRoute = { view: 'shelf' };
+    const item: RoomRoute = { view: 'shelf', item: 'loudest-loaf' };
+
+    test("the opening move off the shutter replaces: a phone's landing becomes /?view=shelf with no entry of its own", () => {
+        assert.equal(historyMode({ previous: overview, route: shelf, fromEntrance: true, behind: null }), 'replace');
+        // …whatever is behind it
+        assert.equal(historyMode({ previous: overview, route: shelf, fromEntrance: true, behind: overview }), 'replace');
+        assert.equal(serializeRoomUrl(shelf, '?room=1'), '?room=1&view=shelf');
+    });
+
+    test('a move deeper or across pushes, as before', () => {
+        assert.equal(historyMode({ previous: overview, route: shelf, fromEntrance: false, behind: null }), 'push');
+        assert.equal(historyMode({ previous: shelf, route: item, fromEntrance: false, behind: null }), 'push');
+        assert.equal(historyMode({ previous: shelf, route: { view: 'rack' }, fromEntrance: false, behind: overview }), 'push');
+    });
+
+    test('stepping up goes back to the entry just behind, or replaces when nothing of ours is there', () => {
+        assert.equal(historyMode({ previous: item, route: shelf, fromEntrance: false, behind: shelf }), 'back');
+        assert.equal(historyMode({ previous: item, route: shelf, fromEntrance: false, behind: null }), 'replace', 'a deep link straight to the item');
+        assert.equal(historyMode({ previous: shelf, route: overview, fromEntrance: false, behind: overview }), 'back');
+        // A phone that opened at New releases has nothing behind it: Room replaces, so the browser's Back still leaves the site
+        assert.equal(historyMode({ previous: shelf, route: overview, fromEntrance: false, behind: null }), 'replace');
+    });
+
+    test('a move within the same thing replaces (a page turned, another colour)', () => {
+        assert.equal(historyMode({ previous: { view: 'book', page: 2 }, route: { view: 'book', page: 3 }, fromEntrance: false, behind: { view: 'table' } }), 'replace');
+        assert.equal(
+            historyMode({ previous: { view: 'rack', product: '7', color: 'Black' }, route: { view: 'rack', product: '7', color: 'White' }, fromEntrance: false, behind: { view: 'rack' } }),
+            'replace',
+        );
     });
 });

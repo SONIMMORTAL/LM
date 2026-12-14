@@ -40,7 +40,8 @@ const nextConfig: NextConfig = {
       // The baked room (scripts/room/bake/sync-site.mjs): every name under /room/bake/ is a
       // content hash, and the Basis transcoder's folder is named by three's version, so these
       // never change in place. Listed after /room/:path* so this value wins on these paths.
-      ...['/room/bake/:path*', '/room/basis/:path*'].map((source) => ({
+      // The cashier's packed model and texture (scripts/room/cashier/pack.mjs): content-hashed names too.
+      ...['/room/bake/:path*', '/room/basis/:path*', '/room/cashier/:path*'].map((source) => ({
         source,
         headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }],
       })),

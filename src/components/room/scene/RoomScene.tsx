@@ -1,10 +1,11 @@
 "use client";
 "use no memo";
 
-import { Suspense, lazy, useEffect } from "react";
+import { Component, Suspense, lazy, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { useThree } from "@react-three/fiber";
 import { BAKE_CHECK_MS, BAKE_FALLBACK_MS, BAKE_WAIT_MS, firstFrameDownloadLate, type ProbeSample } from "@/lib/room/bake/first-frame-wait";
 import { bakePrefetchProgress } from "@/lib/room/bake/prefetch";
+import { softImport } from "@/lib/room/cashier/soft-import";
 import { mountHeroKeepers } from "../materials/heroMaterials";
 import { selectBaked, useRoomStore } from "../store";
 import { BakeDebug } from "./BakeDebug";
@@ -30,6 +31,125 @@ import { WarmZone, compileScene, useZonesWanted } from "./ZoneLoader";
  */
 const RackZone = lazy(() => import("./zones/RackZone"));
 const TvZone = lazy(() => import("./zones/TvZone"));
+/**
+ * The cashier: his code, like his files, is no part of the room's first download. If the chunk
+ * can't be had the room goes on without him (lib/room/cashier/soft-import): no error reaches the
+ * room's boundary
+ */
+let cashierChunk: Promise<{ default: ComponentType }> | null = null;
+/** His chunk has arrived (or failed to: the fallback renders nothing) */
+let cashierChunkIn = false;
+function loadCashierChunk(): Promise<{ default: ComponentType }> {
+    cashierChunk ??= softImport<ComponentType>(
+        () => import("./Cashier"),
+        () => null,
+        (error) => {
+            console.warn("[room] no cashier this visit:", error instanceof Error ? error.message : error);
+            useRoomStore.getState().setCashierStatus("failed");
+        },
+    ).then((chunk) => {
+        cashierChunkIn = true;
+        return chunk;
+    });
+    return cashierChunk;
+}
+const Cashier = lazy(loadCashierChunk);
+
+/**
+ * The cashier is decoration: an error thrown while he mounts or renders (his material, his compile,
+ * a bad file that slipped past the loader's checks) takes him out of the room, never the room
+ * itself. Without this the error reached RoomErrorBoundary, which throws the 3D room away for the
+ * poster (code review, second build). His frame loop catches its own errors (scene/Cashier).
+ */
+class CashierBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+    state = { failed: false };
+
+    static getDerivedStateFromError(): { failed: boolean } {
+        return { failed: true };
+    }
+
+    componentDidCatch(error: unknown): void {
+        console.warn("[room] no cashier this visit:", error instanceof Error ? error.message : error);
+        const store = useRoomStore.getState();
+        if (store.cashier.bubble) store.hushCashier();
+        store.setCashierBusy(false);
+        store.setCashierStatus("failed");
+    }
+
+    render(): ReactNode {
+        return this.state.failed ? null : this.props.children;
+    }
+}
+
+/**
+ * Whether the cashier may load: at the first idle moment after the room is ready and the intro
+ * film is over or skipped (his half megabyte must not compete with a film that is still
+ * buffering), never before (his glb and texture are fetched by his own chunk, so the first
+ * frame's bytes don't know him).
+ * A canvas remounted with him already in the room (a tier change, the context-loss ladder) wants
+ * him back at once.
+ */
+function useCashierWanted(): boolean {
+    const [wanted, setWanted] = useState(() => {
+        const state = useRoomStore.getState();
+        return state.ready && state.cashier.status !== "off" && state.cashier.status !== "failed";
+    });
+    // (read only while the room is awake: a failure that lands while it sleeps re-renders nothing until it wakes)
+    const failed = useRoomStore((state) => state.cashier.status === "failed" && !state.asleep && !state.renderPaused);
+    useEffect(() => {
+        if (wanted) return;
+        let idle = 0;
+        let timer = 0;
+        const want = () => setWanted(true);
+        // Safari has no requestIdleCallback
+        const hasIdle = typeof window.requestIdleCallback === "function";
+        const check = (ready: boolean) => {
+            if (!ready || idle || timer) return;
+            if (hasIdle) idle = window.requestIdleCallback(want, { timeout: 2000 });
+            else timer = window.setTimeout(want, 600);
+        };
+        const open = (state: { ready: boolean; introDone: boolean }) => state.ready && state.introDone;
+        check(open(useRoomStore.getState()));
+        const unsubscribe = useRoomStore.subscribe((state, previous) => {
+            if (open(state) !== open(previous)) check(open(state));
+        });
+        return () => {
+            unsubscribe();
+            if (idle) window.cancelIdleCallback(idle);
+            window.clearTimeout(timer);
+        };
+    }, [wanted]);
+    // His chunk is fetched first, and he is put in the scene (or taken out after a failure) only
+    // while the room is awake: adding or removing scene objects asks for a frame, and a chunk that
+    // lands after the room has fallen asleep (a slow connection) must not draw one (the idle rule)
+    const [chunkIn, setChunkIn] = useState(cashierChunkIn);
+    useEffect(() => {
+        if (!wanted || chunkIn) return;
+        let live = true;
+        let unsubscribe = () => {};
+        const isAwake = (state: { asleep: boolean; renderPaused: boolean }) => !state.asleep && !state.renderPaused;
+        void loadCashierChunk().then(() => {
+            if (!live) return;
+            // (even this render waits for the room to wake: a re-render of the scene can ask for a frame)
+            if (isAwake(useRoomStore.getState())) setChunkIn(true);
+            else
+                unsubscribe = useRoomStore.subscribe((state) => {
+                    if (!isAwake(state)) return;
+                    unsubscribe();
+                    if (live) setChunkIn(true);
+                });
+        });
+        return () => {
+            live = false;
+            unsubscribe();
+        };
+    }, [wanted, chunkIn]);
+    const awake = useRoomStore((state) => !state.asleep && !state.renderPaused);
+    const want = wanted && chunkIn && !failed;
+    const [on, setOn] = useState(false);
+    if (awake && on !== want) setOn(want);
+    return on;
+}
 
 /** The night outside the shutter and anything the room doesn't cover */
 const BACKGROUND = "#0a0c0b";
@@ -160,6 +280,7 @@ function HeroKeepers() {
  */
 export function RoomScene() {
     const zones = useZonesWanted();
+    const cashier = useCashierWanted();
     const debug = useRoomStore((state) => state.debug);
     return (
         <>
@@ -170,6 +291,13 @@ export function RoomScene() {
             <Shell />
             <Crate />
             <NewReleaseDisplay />
+            {cashier && (
+                <CashierBoundary>
+                    <Suspense fallback={null}>
+                        <Cashier />
+                    </Suspense>
+                </CashierBoundary>
+            )}
             <Stereo />
             <StereoScreen />
             {zones && (

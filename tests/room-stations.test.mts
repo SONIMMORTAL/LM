@@ -33,6 +33,14 @@ import {
     facing,
     localToWorld,
     railCameraZ,
+    CASHIER,
+    SHELF_COUNTER_FRAME,
+    SHELF_COUNTER_POSE,
+    SHELF_COUNTER_SHOT,
+    SHELF_NEAR_POSE,
+    shelfIsWide,
+    shelfSubShot,
+    startStation,
     zoneShot,
     type Box,
     type Vec3,
@@ -343,8 +351,17 @@ describe('the new-release display on the counter', () => {
         }
     });
 
-    test('its station frames the whole stand from in front, inside the room', () => {
+    test('its station (the counter shot) frames the whole stand from 26° round toward the room, inside the room', () => {
         const { position, target } = zoneShot({ station: 'shelf' }).pose;
+        assert.equal(zoneShot({ station: 'shelf' }).pose, SHELF_COUNTER_POSE);
+        // Swung round from square on, toward the room (+x), so the cashier behind the counter shows beside the stand
+        const centre = displayToWorld([0, D.height / 2, 0]);
+        const off = Math.atan2(position[0] - D.base[0], position[2] - D.base[2]) - D.yaw;
+        assert.ok(close(off, SHELF_COUNTER_SHOT.turn, 1e-9));
+        assert.ok(close(SHELF_COUNTER_SHOT.turn, (26 * Math.PI) / 180));
+        assert.ok(close(Math.hypot(position[0] - D.base[0], position[2] - D.base[2]), 1.45, 1e-9));
+        assert.ok(close(position[1], COUNTER_TOP_Y + 0.58, 1e-9));
+        assert.ok(position[0] > centre[0], 'on the room side of the stand');
         assert.ok(inside(position, CAMERA_BOUNDARY));
         const forward = sub(target, position);
         const distance = length(forward);
@@ -357,6 +374,38 @@ describe('the new-release display on the counter', () => {
         }
     });
 
+    test("a phone's close-up (shelf-near) is exactly the station's shot before the cashier: square on, the stand alone, its own band", () => {
+        const near = zoneShot({ station: 'shelf', sub: 'shelf-near' });
+        assert.equal(near.pose, SHELF_NEAR_POSE);
+        assert.deepEqual(near.pose.position, displayToWorld([0, 0.56, 1.3]));
+        assert.deepEqual(near.pose.target, displayToWorld([0, 0.33, 0.02]));
+        assert.deepEqual(near.frame, phoneFrame('shelf'));
+        assert.deepEqual(near.padding, { paddingTop: 0.13, paddingBottom: 0.14, paddingLeft: 0.06, paddingRight: 0.06 });
+        assert.equal(near.focalX, 0);
+        // Square on: the camera is on the stand's own front axis
+        const front = facing(D.yaw);
+        const to = sub(near.pose.position, displayToWorld([0, 0.56, 0]));
+        assert.ok(close(dot(front, to) / length(to), 1, 1e-9));
+    });
+
+    test('the counter shot frames the stand and the cashier at his stand post, with room for his bubble and the dock', () => {
+        const wide = zoneShot({ station: 'shelf' });
+        assert.equal(wide.frame, SHELF_COUNTER_FRAME);
+        assert.equal(SHELF_COUNTER_FRAME.corners.length, 16);
+        // The stand's eight corners…
+        for (const corner of phoneFrame('shelf').corners) assert.ok(SHELF_COUNTER_FRAME.corners.some((c) => close(c[0], corner[0]) && close(c[1], corner[1]) && close(c[2], corner[2])));
+        // …and a box round him from the counter top to over his head, standing on his step
+        const [x, z] = CASHIER.standPost;
+        const post = SHELF_COUNTER_FRAME.corners.slice(8);
+        assert.ok(close(Math.min(...post.map((c) => c[0])), x - 0.2) && close(Math.max(...post.map((c) => c[0])), x + 0.2));
+        assert.ok(close(Math.min(...post.map((c) => c[2])), z - 0.2) && close(Math.max(...post.map((c) => c[2])), z + 0.2));
+        assert.ok(close(Math.min(...post.map((c) => c[1])), COUNTER_TOP_Y + 0.03));
+        assert.ok(close(Math.max(...post.map((c) => c[1])), CASHIER.step + CASHIER.height));
+        const padding = wide.padding;
+        assert.ok(padding && padding.paddingTop >= 0.2 && padding.paddingBottom >= 0.12, 'under the bar and the bubble, over the dock');
+        assert.ok(padding && padding.paddingTop + padding.paddingBottom <= 0.42);
+    });
+
     test('a portrait phone frames the stand alone; its zone box holds it and overlaps no other zone', () => {
         const frame = phoneFrame('shelf');
         assert.ok(close(frame.centre[1], COUNTER_TOP_Y + D.height / 2));
@@ -365,5 +414,38 @@ describe('the new-release display on the counter', () => {
         const box = ZONE_BOXES.shelf;
         for (const corner of footprint()) assert.ok(inside(corner, box), JSON.stringify(corner));
         assert.ok(box.max[1] >= COUNTER_TOP_Y + D.height);
+    });
+});
+
+describe('where a visit starts', () => {
+    test('phones open at New releases (where the cashier is), tablets and desktops at the overview', () => {
+        // [isPhone, width, height]
+        assert.equal(startStation(true, 393, 852), 'shelf', 'a phone upright');
+        assert.equal(startStation(true, 440, 956), 'shelf');
+        assert.equal(startStation(true, 360, 800), 'shelf');
+        assert.equal(startStation(true, 852, 393), 'shelf', 'a phone held sideways (the HUD rail layout)');
+        assert.equal(startStation(true, 820, 1180), 'overview', 'a tablet has the tabbed HUD and sees the counter from the overview');
+        assert.equal(startStation(true, 1180, 820), 'overview');
+        assert.equal(startStation(false, 1440, 900), 'overview', 'a desktop');
+        assert.equal(startStation(false, 600, 900), 'overview', 'a narrow desktop window is still a desktop');
+        assert.equal(startStation(true, 640, 900), 'overview', 'the boundary is the HUD layout\'s: under 640 wide');
+        assert.equal(startStation(true, 639, 900), 'shelf');
+        assert.equal(startStation(true, 900, 499), 'shelf');
+        assert.equal(startStation(true, 900, 500), 'overview');
+    });
+
+    test("New releases has a close-up only on a portrait phone, one tap in from the counter shot", () => {
+        assert.equal(shelfSubShot(true, true, true), 'shelf-near');
+        assert.equal(shelfSubShot(false, true, true), null, 'arriving is the counter shot');
+        assert.equal(shelfSubShot(true, true, false), null, 'held sideways there is one shot');
+        assert.equal(shelfSubShot(true, false, false), null, 'a desktop has one shot');
+        assert.equal(shelfSubShot(true, false, true), null, 'a tall desktop window too');
+        // The counter shot on a portrait phone is where a tap on the stand steps in
+        assert.ok(shelfIsWide('shelf', false, true, true));
+        assert.ok(!shelfIsWide('shelf', true, true, true), 'already in');
+        assert.ok(!shelfIsWide('shelf', false, true, false));
+        assert.ok(!shelfIsWide('shelf', false, false, false));
+        assert.ok(!shelfIsWide('overview', false, true, true));
+        assert.ok(!shelfIsWide('crate', false, true, true));
     });
 });

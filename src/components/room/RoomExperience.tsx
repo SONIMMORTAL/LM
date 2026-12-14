@@ -1,12 +1,13 @@
 "use client";
 
-import { Suspense, lazy, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { toast } from "react-hot-toast";
 import { useCart } from "@/context/CartContext";
 import { buildCrate } from "@/lib/room/catalog";
+import { softImport } from "@/lib/room/cashier/soft-import";
 import { isPortrait } from "@/lib/room/stations";
 import { stepDown, textureBudgetBytes } from "@/lib/room/tier";
-import { isSameThing, parentRoute, parseRoomUrl, sameRoute, serializeRoomUrl, type RoomRoute } from "@/lib/room/url";
+import { historyMode, parseRoomUrl, sameRoute, serializeRoomUrl, type RoomRoute } from "@/lib/room/url";
 import { RoomCanvas } from "./scene/RoomCanvas";
 import { useZonesWanted } from "./scene/ZoneLoader";
 import { RoomHud } from "./hud/RoomHud";
@@ -24,6 +25,7 @@ import { PurchaseModals } from "./hud/PurchaseModals";
 import { RoomErrorBoundary } from "./RoomErrorBoundary";
 import { disposeBake } from "./bake/baked-room";
 import { bootBakeLoaders } from "./bake/loaders";
+import { disposeCashierIfLoaded } from "./cashier/lifecycle";
 import { ensureMerch, ensureVideos, resetRoomData, staticVideoShelf } from "./data";
 import { attachRoomKeyboard } from "./keyboard";
 import { onState, requestState } from "./player-bridge";
@@ -44,6 +46,15 @@ const TvPlayer = lazy(() => import("./hud/TvPlayer").then((m) => ({ default: m.T
 const BookPanel = lazy(() => import("./hud/BookPanel").then((m) => ({ default: m.BookPanel })));
 const MagazineReader = lazy(() => import("./hud/MagazineReader").then((m) => ({ default: m.MagazineReader })));
 const TablePanel = lazy(() => import("./hud/TablePanel").then((m) => ({ default: m.TablePanel })));
+/** The cashier's speech bubble: asked for once he is in the room (his own files come after the room is ready) */
+const CashierBubble = lazy(() =>
+    softImport<ComponentType>(
+        () => import("./hud/CashierBubble").then((m) => ({ default: m.CashierBubble })),
+        // Without its chunk there is no balloon: he still turns to the visitor, and the line still reaches the live region
+        () => null,
+        (error) => console.warn("[room] the cashier's speech bubble didn't load:", error instanceof Error ? error.message : error),
+    ),
+);
 
 /** A lost context gets this long of visible time to come back before the canvas remounts one tier lower (this visit only) */
 const RESTORE_GRACE_MS = 3000;
@@ -68,8 +79,9 @@ function back(): void {
  * entry just behind it goes history.back() (so the browser's Back and the room's Back walk the
  * same stack), and stepping up with nothing of ours behind it replaces. A move within the same
  * thing (a page turned in the book or the magazine, another colour) replaces its entry rather
- * than pushing one per flip. popstate applies whatever route the browser lands on. Returns
- * the teardown.
+ * than pushing one per flip. The opening move off the shutter (a phone opens at New releases)
+ * replaces too, so the landing stays one entry. The rule is lib/room/url historyMode. popstate
+ * applies whatever route the browser lands on. Returns the teardown.
  */
 function syncHistory(): () => void {
     /** The routes of the entries this visit made; `index` is the one showing */
@@ -80,6 +92,8 @@ function syncHistory(): () => void {
     let expectedPops = 0;
     /** popstate is moving the store: write nothing new */
     let applying = false;
+    /** The station before the last change: the opening move leaves "entrance" */
+    let station = useRoomStore.getState().station;
 
     const write = (route: RoomRoute, mode: "push" | "replace") => {
         const { pathname, search, hash } = window.location;
@@ -99,6 +113,8 @@ function syncHistory(): () => void {
     if (serializeRoomUrl(current, window.location.search) !== window.location.search) write(current, "replace");
 
     const unsubscribe = useRoomStore.subscribe((state) => {
+        const fromEntrance = station === "entrance";
+        station = state.station;
         const route = selectRoute(state);
         if (sameRoute(route, current)) return;
         const previous = current;
@@ -108,19 +124,14 @@ function syncHistory(): () => void {
             if (!sameRoute(route, parseRoomUrl(window.location.search))) write(route, "replace");
             return;
         }
-        if (isSameThing(previous, route)) {
-            entries[index] = route;
-            write(route, "replace");
+        const mode = historyMode({ previous, route, fromEntrance, behind: index > 0 ? entries[index - 1] : null });
+        if (mode === "back") {
+            index -= 1;
+            expectedPops += 1;
+            window.history.back();
             return;
         }
-        const parent = parentRoute(previous);
-        if (parent && sameRoute(route, parent)) {
-            if (index > 0 && sameRoute(entries[index - 1], route)) {
-                index -= 1;
-                expectedPops += 1;
-                window.history.back();
-                return;
-            }
+        if (mode === "replace") {
             entries[index] = route;
             write(route, "replace");
             return;
@@ -177,6 +188,7 @@ export function RoomExperience(props: RoomExperienceProps) {
     // Until the shutter is up (and the intro over), the HUD is invisible: keep it out of the tab order too
     const hudLive = useRoomStore((state) => state.ready && state.introDone);
     const contextLost = useRoomStore((state) => state.contextLost);
+    const cashierHere = useRoomStore((state) => state.cashier.status === "ready");
     const { isCartOpen } = useCart();
 
     // ── Context-loss ladder ───────────────────────────────────────
@@ -311,6 +323,8 @@ export function RoomExperience(props: RoomExperienceProps) {
             resetRoomData();
             // The baked room is kept across canvas remounts, not across visits to the room
             disposeBake();
+            // …and so is the cashier
+            disposeCashierIfLoaded();
         };
     }, []);
 
@@ -451,6 +465,12 @@ export function RoomExperience(props: RoomExperienceProps) {
                             <StereoPanel />
                             {/* A piece clicked on the poster walls (scene/Shell), or "On the walls" in the room map */}
                             <PosterLightbox />
+                            {/* The cashier's line, over his head (the scene's routine shows and hides it) */}
+                            {cashierHere && (
+                                <Suspense fallback={null}>
+                                    <CashierBubble />
+                                </Suspense>
+                            )}
                             {/* M2: each shows itself from its store selector (selectGarmentPanelOpen …); one boundary each, so a chunk still on its way hides only its own panel */}
                             {zonesWanted && (
                                 <>

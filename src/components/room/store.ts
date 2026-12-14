@@ -31,7 +31,8 @@ import {
     type RoomMerch,
     type RoomRackResponse,
 } from "@/lib/room/rack";
-import { ringNeighbour, type ShotRequest, type StationId, type SubShot, type Vec3, type ZoneId } from "@/lib/room/stations";
+import { CASHIER_ANNOUNCEMENT, CASHIER_LABEL, CASHIER_LINE } from "@/lib/room/cashier/line";
+import { ringNeighbour, shelfIsWide, shelfSubShot, startStation, type ShotRequest, type StationId, type SubShot, type Vec3, type ZoneId } from "@/lib/room/stations";
 import type { QualityChoice, QualityTier } from "@/lib/room/tier";
 import { stationForView, type RoomRoute, type RoomView } from "@/lib/room/url";
 import { videoById, type RoomVideo, type VideoFilter } from "@/lib/room/videos";
@@ -157,6 +158,24 @@ export interface BakeState {
     version: number;
 }
 
+/**
+ * The cashier (scene/Cashier; his routine is lib/room/cashier and lives in the scene). Only what
+ * the DOM needs is here: whether he is in the room, whether his speech bubble is up, and the
+ * taps on him.
+ */
+export interface CashierSlice {
+    /** "off" until the room is open; "failed" (a blocked or broken file): the room simply has no cashier */
+    status: "off" | "loading" | "ready" | "failed";
+    /** His speech bubble is showing (hud/CashierBubble) */
+    bubble: boolean;
+    /** The words in it: the counter line, or one of his mutters */
+    line: string;
+    /** He is mid-routine (walking, turning, speaking): his hover label keeps off him meanwhile */
+    busy: boolean;
+    /** Goes up by one for each tap on him (the scene, or the room map's button) */
+    tapKey: number;
+}
+
 /** ?debug=room only: a camera pose set by QA (__roomBake.pose) */
 export interface DebugPose {
     position: Vec3;
@@ -242,6 +261,11 @@ export interface RoomState {
     inspectFrom: InspectSource;
     /** The counter display's item the arrow keys are on: an index into selectNewReleases */
     shelfIndex: number;
+    /**
+     * At New releases, stepped in from the counter shot to the stand's close-up (a portrait phone's
+     * second shot there, lib/room/stations shelfSubShot). False anywhere else (derived on every write)
+     */
+    shelfNear: boolean;
     /** The last item inspected, kept after closing so its return can animate */
     lastInspectSlug: string | null;
     inspectPhase: InspectPhase;
@@ -294,6 +318,9 @@ export interface RoomState {
     /** The live region's text; `key` changes so a repeat is read again */
     announcement: { text: string; key: number };
 
+    // ── The cashier ───────────────────────────────────────────────
+    cashier: CashierSlice;
+
     // ── Baked lighting ────────────────────────────────────────────
     bake: BakeState;
     /** ?debug=room only: the camera held at a QA pose (CameraRig) */
@@ -302,7 +329,10 @@ export interface RoomState {
     // ── Actions ───────────────────────────────────────────────────
     init: (setup: RoomSetup) => void;
     reset: () => void;
-    /** The shutter is up: entrance → overview (no-op if a deep link already moved on) */
+    /**
+     * The shutter is up: entrance → where a visit starts (lib/room/stations startStation: New
+     * releases on a phone, the overview elsewhere). A no-op if a deep link already moved on
+     */
     enter: () => void;
     /** Glide to a station, putting any lifted item back and closing what belongs to other zones */
     goTo: (station: StationId) => void;
@@ -321,6 +351,8 @@ export interface RoomState {
     stepShelf: (delta: number) => void;
     /** The pointer is on the counter display's item at `index`: it's hovered, and the keys carry on from it */
     pointShelf: (index: number) => void;
+    /** A portrait phone at New releases: from the counter shot in to the stand's close-up, where a release can be tapped */
+    stepIntoShelf: () => void;
     setInspectPhase: (phase: InspectPhase) => void;
     closeInspect: () => void;
     /** One level up (see back's comment). False when already at the overview */
@@ -414,6 +446,21 @@ export interface RoomState {
     setBakePartLive: (name: string) => void;
     bumpBakeVersion: () => void;
     setDebugPose: (pose: DebugPose | null) => void;
+
+    // The cashier
+    setCashierStatus: (status: CashierSlice["status"]) => void;
+    /** A tap on him: the scene makes him turn and say his line (it wakes the room, as any action does) */
+    tapCashier: () => void;
+    /** He speaks: the bubble goes up and the line is read out politely (the scene calls this, not the HUD) */
+    /**
+     * The bubble goes up with `text` (default: the counter line). `announce`: also read it out
+     * through the live region. The counter line is; his mutters never are (they are chatter, and a
+     * screen reader would be spammed by them)
+     */
+    cashierSpeak: (text?: string, announce?: boolean) => void;
+    hushCashier: () => void;
+    /** The scene's routine started or came to rest */
+    setCashierBusy: (busy: boolean) => void;
 }
 
 const SFX_KEY = "loaf_room_sfx";
@@ -470,6 +517,7 @@ const INITIAL: Data = {
     inspectSlug: null,
     inspectFrom: "crate",
     shelfIndex: 0,
+    shelfNear: false,
     lastInspectSlug: null,
     inspectPhase: "none",
     hoveredId: null,
@@ -493,6 +541,7 @@ const INITIAL: Data = {
     swipeTarget: null,
     outNow: "waiting",
     announcement: { text: "", key: 0 },
+    cashier: { status: "off", bubble: false, line: CASHIER_LINE, busy: false, tapKey: 0 },
     bake: { wanted: true, mode: "live", status: "off", reason: "", liveParts: [], version: 0 },
     debugPose: null,
 };
@@ -541,7 +590,11 @@ function derive<T extends Data>(state: T): T {
     const renderPaused =
         state.pauses.hidden || state.pauses.offscreen || state.pauses.video || state.cartOpen || state.overlay !== null || state.contextLost;
     const rail = railFor(state.merch, state.rack.filter, state.rack.sort);
-    return state.focus === focus && state.renderPaused === renderPaused && state.rail === rail ? state : { ...state, focus, renderPaused, rail };
+    // The close-up belongs to New releases: any move to another station (goTo, a pick from the room map, a deep link) ends it
+    const shelfNear = state.shelfNear && state.station === "shelf";
+    return state.focus === focus && state.renderPaused === renderPaused && state.rail === rail && state.shelfNear === shelfNear
+        ? state
+        : { ...state, focus, renderPaused, rail, shelfNear };
 }
 
 function readStorage(key: string): string | null {
@@ -664,7 +717,11 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
         },
 
         enter: () => {
-            if (get().station === "entrance") get().goTo("overview");
+            const state = get();
+            if (state.station !== "entrance") return;
+            const width = typeof window === "undefined" ? 1440 : window.innerWidth;
+            const height = typeof window === "undefined" ? 900 : window.innerHeight;
+            state.goTo(startStation(state.isPhone, width, height));
         },
 
         reset: () => set({ ...INITIAL }),
@@ -672,6 +729,8 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
         goTo: (station) =>
             set((state) => ({
                 station,
+                // Arriving at New releases is always the counter shot
+                shelfNear: false,
                 inspectSlug: null,
                 lastInspectSlug: state.inspectSlug ?? state.lastInspectSlug,
                 inspectPhase: "none",
@@ -713,7 +772,8 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
                 return {
                     ...leaveZones(state, source),
                     station: source,
-                    ...(source === "shelf" ? { shelfIndex } : { crateIndex: index }),
+                    // An item lifted off the stand is seen from the close-up (a phone's shot for it, as before)
+                    ...(source === "shelf" ? { shelfIndex, shelfNear: true } : { crateIndex: index }),
                     inspectSlug: slug,
                     inspectFrom: source,
                     lastInspectSlug: slug,
@@ -740,6 +800,11 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
             if (index !== state.shelfIndex || state.hoveredId !== hoveredId) set({ shelfIndex: index, hoveredId });
         },
 
+        stepIntoShelf: () => {
+            const state = get();
+            if (state.station === "shelf" && !state.shelfNear) set({ shelfNear: true, hoveredId: null, asleep: false });
+        },
+
         setInspectPhase: (phase) => set((state) => (state.inspectSlug ? { inspectPhase: phase } : {})),
 
         closeInspect: () => set({ inspectSlug: null, inspectPhase: "none" }),
@@ -748,7 +813,8 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
          * One level up: a lifted crate item back into the crate; a garment close up back to
          * turned (on the rail) and a turned one back on the rail; the big screen back to the TV,
          * a playing video stopped, a selected case put back; the magazine reader closed, then
-         * the magazine or the book put down; any zone back to the overview
+         * the magazine or the book put down; a phone's close-up of the new releases back out to
+         * the counter shot; any zone back to the overview
          */
         back: () => {
             const state = get();
@@ -789,6 +855,10 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
                     return true;
                 }
             }
+            if (selectSubShot(state) === "shelf-near") {
+                set({ shelfNear: false, hoveredId: null, asleep: false });
+                return true;
+            }
             if (state.station !== "overview" && state.station !== "entrance") {
                 state.goTo("overview");
                 return true;
@@ -806,7 +876,10 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
                     return;
                 }
             }
-            if (state.inspectSlug || state.station !== station) state.goTo(station);
+            // Back at New releases from an item lifted off the stand: put it down where the visitor stands
+            // (a phone stays in its close-up), as the room's own Back does
+            if (station === "shelf" && state.station === "shelf" && state.inspectSlug) state.closeInspect();
+            else if (state.inspectSlug || state.station !== station) state.goTo(station);
             const now = get();
             switch (route.view) {
                 case "rack":
@@ -1177,6 +1250,26 @@ export const useRoomStore = create<RoomState>()((rawSet, get) => {
         },
         bumpBakeVersion: () => set((state) => ({ bake: { ...state.bake, version: state.bake.version + 1 } })),
         setDebugPose: (debugPose) => set({ debugPose }),
+
+        setCashierStatus: (status) => {
+            const { cashier } = get();
+            if (cashier.status !== status) set({ cashier: { ...cashier, status, bubble: status === "ready" ? cashier.bubble : false, busy: status === "ready" ? cashier.busy : false } });
+        },
+        tapCashier: () => set((state) => (state.cashier.status === "ready" ? { cashier: { ...state.cashier, tapKey: state.cashier.tapKey + 1 }, asleep: false } : {})),
+        cashierSpeak: (text = CASHIER_LINE, announce = true) =>
+            set((state) => ({
+                cashier: { ...state.cashier, bubble: true, line: text },
+                // Only the counter line is read out, and always in the same words
+                ...(announce ? { announcement: { text: text === CASHIER_LINE ? CASHIER_ANNOUNCEMENT : `${CASHIER_LABEL}: "${text}"`, key: state.announcement.key + 1 } } : {}),
+            })),
+        hushCashier: () => {
+            const { cashier } = get();
+            if (cashier.bubble) set({ cashier: { ...cashier, bubble: false } });
+        },
+        setCashierBusy: (busy) => {
+            const { cashier } = get();
+            if (cashier.busy !== busy) set({ cashier: { ...cashier, busy } });
+        },
     };
 });
 
@@ -1267,9 +1360,20 @@ export function selectSubShot(state: RoomState): SubShot | null {
         case "rack":
             if (state.rack.productId === null) return null;
             return state.rack.phase === "closeup" ? "rack-closeup" : state.rack.phase === "turned" ? "rack-turned" : null;
+        case "shelf":
+            return shelfSubShot(state.shelfNear, state.isPhone, state.portrait);
         default:
             return null;
     }
+}
+
+/**
+ * A portrait phone at the counter shot (New releases before stepping in): the stand is about a
+ * third of the screen wide, too small to pick a release from, so a tap on it steps in to the
+ * close-up (scene/NewReleaseDisplay) instead of lifting one
+ */
+export function selectShelfWide(state: RoomState): boolean {
+    return shelfIsWide(state.station, state.shelfNear, state.isPhone, state.portrait) && state.inspectSlug === null;
 }
 
 /**

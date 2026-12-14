@@ -28,7 +28,7 @@ import { NEW_RELEASE_DISPLAY, displayFrontZ, type Vec3 } from "@/lib/room/statio
 import type { QualityTier } from "@/lib/room/tier";
 import { COVER_RECT_ATTRIBUTE, createCoverInstancedMaterial } from "../materials/coverInstanced";
 import { FACE_SOURCE_ATTRIBUTE, createNewReleaseFacesMaterial } from "../materials/newreleaseFaces";
-import { newReleaseHoverId, selectBakedPart, selectNewReleases, useRoomStore, type RoomState } from "../store";
+import { newReleaseHoverId, selectBakedPart, selectNewReleases, selectShelfWide, useRoomStore, type RoomState } from "../store";
 import type { AtlasRect } from "../textures/cover-atlas";
 import { createNewReleasePrint, type NewReleasePrint } from "../textures/newrelease-print";
 import { Cassette } from "./Cassette";
@@ -58,6 +58,11 @@ import { PartBuilder, propShade, type VertexShade } from "./Shell";
  * ReleaseCard), with store.inspect(slug, "shelf"). Esc puts it back, then leaves. The stand
  * itself takes the pointer too, so a tap in a gap between cases never falls through to the
  * clothing rack's hotspot behind it.
+ *
+ * A portrait phone arrives at the station's counter shot (the stand with the cashier beside it,
+ * store selectShelfWide), where the stand is about a third of the screen wide: too small to pick
+ * a release from. There the whole stand is one hotspot again ("Tap to browse") and a tap steps in
+ * to the close-up (store.stepIntoShelf), where everything above works as it always has.
  */
 
 const D = NEW_RELEASE_DISPLAY;
@@ -499,6 +504,8 @@ export function NewReleaseDisplay() {
     const isPhone = useRoomStore((state) => state.isPhone);
     const focus = useRoomStore((state) => state.focus);
     const station = useRoomStore((state) => state.station);
+    /** A portrait phone at the counter shot: a tap steps in rather than lifting a release */
+    const wide = useRoomStore(selectShelfWide);
     // Only this display's own hovers re-render it
     const hoveredId = useRoomStore((state) => (state.focus === "shelf" && state.hoveredId?.startsWith("release:") ? state.hoveredId : null));
     const gl = useThree((state) => state.gl);
@@ -741,6 +748,11 @@ export function NewReleaseDisplay() {
             store.goTo("shelf");
             return;
         }
+        // (the counter shot's hotspot stands in front of the cases; this is for a ray that slips past it)
+        if (selectShelfWide(store)) {
+            store.stepIntoShelf();
+            return;
+        }
         const entry = entryOf(event.instanceId);
         if (!entry || event.instanceId === undefined) return;
         picked.current = latest.current.layout.copies[event.instanceId]?.handle ?? -1;
@@ -774,6 +786,7 @@ export function NewReleaseDisplay() {
         if (store.focus === "inspect" || store.station === "entrance") return;
         // From elsewhere a click on the stand comes to it, as a click on its cases does
         if (store.station !== "shelf") store.goTo("shelf");
+        else if (selectShelfWide(store)) store.stepIntoShelf();
     };
 
     if (items.length === 0 || entries.length === 0) return null;
@@ -824,15 +837,17 @@ export function NewReleaseDisplay() {
                         renderOrder={1}
                     />
                 )}
-                {!here && (
+                {(!here || wide) && (
                     <Hotspot
                         id="shelf"
-                        label={label}
+                        label={wide ? "Tap to browse" : label}
                         position={[0, D.height / 2, 0]}
                         size={[D.width + 0.04, D.height + 0.04, D.depth + 0.04]}
-                        // Toward the room's middle: the counter sits at the overview's left edge
-                        labelOffset={[0.3, D.height / 2 + 0.12, 0]}
-                        onSelect={() => useRoomStore.getState().goTo("shelf")}
+                        // Toward the room's middle: the counter sits at the overview's left edge. At the
+                        // phone's counter shot the label sits on the stand's foot, clear of the header's print
+                        labelOffset={wide ? [0, -D.height / 2 + 0.05, D.depth / 2 + 0.02] : [0.3, D.height / 2 + 0.12, 0]}
+                        labelMode={wide ? "always" : "hover"}
+                        onSelect={() => (wide ? useRoomStore.getState().stepIntoShelf() : useRoomStore.getState().goTo("shelf"))}
                         disabled={station === "entrance" || focus === "inspect"}
                     />
                 )}

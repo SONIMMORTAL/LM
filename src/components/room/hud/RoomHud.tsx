@@ -5,7 +5,7 @@ import { ArrowLeft, ShoppingBag, Volume2, VolumeX } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { LoafDeck } from "@/components/brand/LoafDeck";
 import { LIVE_ZONES, RING_ORDER, STATION_LABELS, type StationId } from "@/lib/room/stations";
-import { useRoomStore, type RoomState } from "../store";
+import { selectSubShot, useRoomStore, type RoomState } from "../store";
 import type { RoomExitReason } from "../types";
 import { setHudBottom, useHudLayout } from "./layout";
 import { QualityMenu, RoomSettingsMenu } from "./QualityMenu";
@@ -77,6 +77,8 @@ function backTarget(state: RoomState): string {
     if (state.station === "accessories" && state.rack.productId !== null) return "wall";
     if ((state.station === "tv" || state.station === "dvd") && (state.tv.playing || state.tv.videoId)) return state.tv.bigScreen ? "TV" : "DVDs";
     if (state.station === "table" && (state.book.open || state.mag.open)) return state.mag.readerOpen ? "magazine" : "table";
+    // A phone's close-up of the new releases steps back out to the counter shot first
+    if (selectSubShot(state) === "shelf-near") return "counter";
     return "room";
 }
 

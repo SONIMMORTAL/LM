@@ -243,6 +243,8 @@ function previewState(state: RoomState, to: ZoneId): RoomState {
     return {
         ...state,
         station: to,
+        // Arriving at New releases is the counter shot, not a phone's close-up
+        shelfNear: false,
         inspectSlug: null,
         tv: { ...state.tv, playing: false },
         book: { ...state.book, open: false },
