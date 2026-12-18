@@ -37,7 +37,7 @@ test("shop, room and server checkout agree for every size and colour, preserving
     for (const item of catalog) {
         const price = /toddler/i.test(item.name) ? 25
             : /\b(?:tee|t-shirt|long sleeve shirt)\b/i.test(item.name) ? 40
-            : /\bjacket\b/i.test(item.name) ? 70 : undefined;
+            : /\b(?:jacket|hoodie)\b/i.test(item.name) ? 70 : undefined;
         const expected = item.variants.map((v) => price ?? v.price);
         const details = await getPrintfulProduct(item.id);
         assert.ok(details);

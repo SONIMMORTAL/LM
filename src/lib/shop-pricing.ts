@@ -1,6 +1,6 @@
 // Use Printful sync product IDs so renames don't change prices. Shoes hang
 // on the accessory wall but count as footwear for tax purposes.
-type ClothingKind = "toddlerTee" | "tee" | "jacket" | "other" | "shoes";
+type ClothingKind = "toddlerTee" | "tee" | "jacket" | "hoodie" | "other" | "shoes";
 const CLOTHING: Readonly<Partial<Record<number, ClothingKind>>> = {
     391530590: "toddlerTee", // Loaf Bear
     391522739: "toddlerTee", // Lost City
@@ -16,12 +16,13 @@ const CLOTHING: Readonly<Partial<Record<number, ClothingKind>>> = {
     391575964: "jacket", // Loaf Films shell
     391526526: "jacket", // Loaf Records Champion packable
 
-    498446279: "other", // God is Good hoodie
-    401420024: "other", // Commission hoodie
-    401419646: "other", // Commission crop hoodie
-    391523559: "other", // Lost City oversized hoodie
-    391557994: "other", // Loaf Bear oversized hoodie
-    391355586: "other", // Black Panther crop hoodie
+    498446279: "hoodie", // God is Good hoodie
+    401420024: "hoodie", // Commission hoodie
+    401419646: "hoodie", // Commission crop hoodie
+    391523559: "hoodie", // Lost City oversized hoodie
+    391557994: "hoodie", // Loaf Bear oversized hoodie
+    391355586: "hoodie", // Black Panther crop hoodie
+
     391563208: "other", // Loaf Puffer Bears sweatshirt
     391356431: "other", // More Life crop top
     391559749: "other", // Loaf Bear fleece shorts
@@ -30,7 +31,7 @@ const CLOTHING: Readonly<Partial<Record<number, ClothingKind>>> = {
     391526245: "shoes", // Women's Knowledge Born canvas shoes
 };
 
-const USD: Partial<Record<ClothingKind, number>> = { toddlerTee: 25, tee: 40, jacket: 70 };
+const USD: Partial<Record<ClothingKind, number>> = { toddlerTee: 25, tee: 40, jacket: 70, hoodie: 70 };
 export const CLOTHING_PRICE_CACHE_KEY = JSON.stringify([CLOTHING, USD]);
 
 /** One USD price across all sizes and colors. Other items keep their variant prices. */
