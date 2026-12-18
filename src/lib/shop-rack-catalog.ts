@@ -1,5 +1,10 @@
 import type { PrintfulProduct, PrintfulProductDetails } from "@/lib/printful";
 
+export function variantInStock(variant: { synced?: boolean; is_ignored?: boolean; availability_status?: string | null }) {
+    return variant.synced !== false && !variant.is_ignored &&
+        (!variant.availability_status || variant.availability_status === "active");
+}
+
 export type RackCategory = "All" | "Hoodies" | "Tees" | "Outerwear" | "Shorts";
 
 export type HangerStyle = "hoodie" | "shirt" | "clips";

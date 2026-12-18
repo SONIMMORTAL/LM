@@ -254,7 +254,7 @@ function merchStubs(options: { insertFails?: boolean; itemsFail?: boolean } = {}
 }
 
 describe("merch order paid by direct PayPal", () => {
-    const quote = checkout.buildQuote({ id: "Qtest123", items: [hoodie], rate: flatRate, address: brooklyn });
+    const quote = checkout.buildQuote({ id: "Qtest123", items: [hoodie], rate: flatRate, address: brooklyn, nyJurisdiction: { county: "Kings", city: "" } });
     const payment = { kind: "paypal_direct" as const, payTo: "shadow@loafmuzik.com", siteOrigin: SITE };
 
     test("saved as pending awaiting PayPal for exactly the signed quote's total; no Printful draft", async () => {

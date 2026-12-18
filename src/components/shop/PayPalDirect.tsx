@@ -56,6 +56,7 @@ export interface DirectPayOrder {
     payUrl: string;
     payTo: string;
     shippingCost?: number;
+    salesTax?: number;
 }
 
 type Tone = "light" | "dark";
@@ -136,6 +137,7 @@ export function PayPalDirectButton({ body, amount, payTo, disabled, tone = "ligh
                     payUrl,
                     payTo: typeof data.payTo === "string" ? data.payTo : payTo,
                     shippingCost: typeof data.shippingCost === "number" ? data.shippingCost : undefined,
+                    salesTax: typeof data.salesTax === "number" ? data.salesTax : undefined,
                 },
                 opened
             );

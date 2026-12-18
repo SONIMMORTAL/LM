@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { unstable_cache } from "next/cache";
 import { getPrintfulProduct, getPrintfulProducts } from "@/lib/printful";
+import { CLOTHING_PRICE_CACHE_KEY } from "@/lib/shop-pricing";
 import { withGarmentShots } from "@/lib/room/garment-shots";
 import { buildRackResponse, type RoomRackResponse } from "@/lib/room/rack";
 
 /**
  * Every Printful product for the 3D room's clothing rack and accessory wall (only asked for
  * once a visitor is in the room; the home page never calls it): the store's products with
- * Printful's own variant retail prices and stock, sorted by lib/room/rack buildRackResponse
+ * storefront prices and Printful stock, sorted by lib/room/rack buildRackResponse
  * onto the rail or the wall, with the room's own renders of each colour from
  * lib/room/garment-shots in place of the store previews.
  *
@@ -41,7 +42,8 @@ async function buildRack(): Promise<RoomRackResponse> {
     return rack;
 }
 
-const cachedRack = unstable_cache(buildRack, ["room-rack-v3"], { revalidate: CACHE_SECONDS });
+// The cached rack already contains prices, so invalidate it on any price change.
+const cachedRack = unstable_cache(buildRack, ["room-rack-v3", CLOTHING_PRICE_CACHE_KEY], { revalidate: CACHE_SECONDS });
 
 export async function GET() {
     try {

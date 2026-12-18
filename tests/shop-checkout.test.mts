@@ -55,10 +55,18 @@ const brooklyn = { street: "1 Main St", city: "Brooklyn", state: "NY", zip: "112
 const flatRate = { id: "STANDARD", name: "Flat Rate (Estimated delivery: Dec 11⁠–14)", rate: 8.79, currency: "USD" };
 
 function sampleQuote(overrides: Partial<ShopQuote> = {}): ShopQuote {
-    return { ...buildQuote({ id: "Qtest123", items: [hoodie()], rate: flatRate, address: brooklyn }), ...overrides };
+    return { ...buildQuote({ id: "Qtest123", items: [hoodie()], rate: flatRate, address: brooklyn, nyJurisdiction: { county: "Kings", city: "" } }), ...overrides };
 }
 
 const customer = { name: "Test Buyer", email: "buyer@example.com", phone: "555-010-0100" };
+
+function taxableQuote(items = [hoodie()]): ShopQuote {
+    return buildQuote({
+        id: "Qtax", items, rate: flatRate,
+        address: { ...brooklyn, city: "Albany", zip: "12207" },
+        nyJurisdiction: { county: "Albany", city: "Albany" },
+    });
+}
 
 describe("address and customer normalization", () => {
     test("US/CA/AU state names, abbreviations and punctuation become Printful codes", () => {
@@ -157,6 +165,7 @@ describe("cart, rates and totals", () => {
             items: [hoodie({ quantity: 2, lineTotal: 140 }), hoodie({ syncVariantId: 1, unitPrice: 19.99, quantity: 3, lineTotal: 59.97 })],
             rate: { id: "STANDARD", name: "Flat", rate: 4.95, currency: "USD" },
             address: brooklyn,
+            nyJurisdiction: { county: "Kings", city: "" },
         });
         assert.equal(many.subtotal, 199.97);
         assert.equal(many.total, 204.92);
@@ -172,6 +181,17 @@ describe("cart, rates and totals", () => {
 });
 
 describe("signed quote and payment tokens", () => {
+    test("legacy quotes require a fresh total, while PayPal payments already started are honored", () => {
+        const quote = sampleQuote();
+        Reflect.deleteProperty(quote, "salesTax");
+        assert.equal(verifyShopQuoteToken(signShopQuoteToken(quote)), null);
+        const token = signShopPaymentToken({ quote, paypalOrderId: "5O190127TN364715T", payeeMerchantId: "MERCHANT1", customer });
+        const payment = verifyShopPaymentToken(token);
+        assert.ok(payment);
+        assert.equal(quoteFromPayload(payment.quote).salesTax, 0);
+        assert.equal(payment.quote.total, quote.total);
+    });
+
     test("quote token round-trips and binds items, totals and the full address", () => {
         const quote = sampleQuote();
         const token = signShopQuoteToken(quote);
@@ -348,7 +368,7 @@ describe("recording orders (database, Printful and mailer stubbed)", () => {
         const calls = {
             orders: [] as unknown[],
             items: [] as Array<{ variant_name: string; price: number; product_name: string }>,
-            drafts: [] as Array<{ recipient: Record<string, unknown>; shippingMethodId: string; externalId: string }>,
+            drafts: [] as import("../src/lib/shop-order-flow.ts").PrintfulDraftRequest[],
             owner: [] as MerchOrderEmail[],
             customer: [] as MerchOrderEmail[],
             printfulIds: [] as number[],
@@ -463,5 +483,128 @@ describe("recording orders (database, Printful and mailer stubbed)", () => {
         const request = flow.printfulDraftRequest(gb, customer, "STG-1");
         assert.equal("state_code" in request.recipient, false);
         assert.equal(request.recipient.country_code, "GB");
+    });
+
+    test("PayPal carries the signed tax once and supports addresses without postcodes", async () => {
+        const { merchPayPalPurchaseUnit } = await import("../src/lib/shop-paypal.ts");
+        const payload = verifyShopQuoteToken(signShopQuoteToken(taxableQuote()));
+        assert.ok(payload);
+        const quote = quoteFromPayload(payload);
+        const paid = merchPayPalPurchaseUnit(quote, customer.name);
+        assert.equal(paid.amount.value, "81.94");
+        assert.equal(paid.amount.breakdown.item_total.value, "70.00");
+        assert.equal(paid.amount.breakdown.shipping.value, "8.79");
+        assert.equal(paid.amount.breakdown.tax_total?.value, "3.15");
+        assert.equal(paid.items, undefined);
+
+        const legacy = sampleQuote({ address: { street: "1 Main St", city: "Hong Kong", state: "", zip: "", country: "HK" } });
+        Reflect.deleteProperty(legacy, "salesTax");
+        const untaxed = merchPayPalPurchaseUnit(legacy, customer.name);
+        assert.equal(untaxed.amount.breakdown.tax_total, undefined);
+        assert.equal(untaxed.items?.[0].unit_amount.value, "70.00");
+        assert.equal("postal_code" in untaxed.shipping.address, false);
+    });
+
+    test("a destination without a postcode keeps its country on the order, receipt and draft", async () => {
+        const address = normalizeShippingAddress({ street: "1 Main St", city: "Hong Kong", country: "hk" });
+        assert.ok(address.ok);
+        const quote = buildQuote({ id: "Qhk", items: [hoodie()], rate: flatRate, address: address.value, nyJurisdiction: null });
+        const { calls, deps } = stubDeps();
+        await flow.recordMerchOrder({
+            quote, customer, payment: { kind: "paypal_completed", captureId: "CAP1", paypalOrderId: "5O19" },
+        }, deps);
+        const saved = calls.orders[0] as import("../src/lib/shop-order-flow.ts").MerchOrderRow;
+        assert.equal(saved.shipping_zip, "");
+        assert.equal(saved.shipping_state, "");
+        assert.equal(saved.shipping_country, "HK");
+        assert.equal(calls.drafts[0].recipient.country_code, "HK");
+        assert.equal(calls.drafts[0].recipient.zip, "");
+        assert.equal("state_code" in calls.drafts[0].recipient, false);
+        assert.match(templates.buildCustomerOrderEmailHtml(calls.customer[0]), /Hong Kong<br\/>\s*HK/);
+    });
+
+    test("the order, both emails and immediate/deferred Printful drafts match the paid total", async () => {
+        const { isProductLine } = await import("../src/lib/shop-order-lines.ts");
+        const quote = taxableQuote([
+            hoodie({ quantity: 2, lineTotal: 140 }),
+            hoodie({ productId: 391530590, syncVariantId: 1234, name: "Toddler shirt", unitPrice: 25, lineTotal: 25 }),
+        ]);
+        const expectedDraft = flow.printfulDraftRequest(quote, customer, "STG-TEST-0001");
+        assert.deepEqual(expectedDraft.items, [
+            { sync_variant_id: 5046421132, quantity: 2, retail_price: "70.00" },
+            { sync_variant_id: 1234, quantity: 1, retail_price: "25.00" },
+        ]);
+        assert.deepEqual(expectedDraft.retailCosts, { currency: "USD", shipping: "8.79", tax: "6.95" });
+        for (const payment of [
+            { kind: "paypal_completed", captureId: "CAP1", paypalOrderId: "5O19" },
+            { kind: "cashapp_claimed", reference: "$buyer" },
+            { kind: "paypal_direct", payTo: "example@example.com", siteOrigin: "https://example.com" },
+        ] as const) {
+            const { deps, calls } = stubDeps();
+            const result = await flow.recordMerchOrder({ quote, customer, payment }, deps);
+            assert.equal((calls.orders[0] as { total: number }).total, quote.total);
+            assert.equal(calls.items.filter(isProductLine).length, 2);
+            assert.deepEqual(calls.items.filter((item) => !isProductLine(item)).map((i) => i.price), [8.79, 6.95]);
+            for (const html of [
+                templates.buildCustomerOrderEmailHtml(calls.customer[0]),
+                templates.buildOwnerOrderEmailHtml(calls.owner[0]),
+            ]) {
+                assert.match(html, /Sales tax:[\s\S]*?\$6\.95/);
+                assert.ok(html.includes("$180.74"));
+            }
+            if (payment.kind === "paypal_direct") {
+                const query = new URL(result.payUrl!).searchParams;
+                assert.equal(query.get("amount"), "180.74");
+                assert.equal(query.get("tax"), "0.00");
+                assert.equal(query.get("shipping"), "0.00");
+            }
+            if (payment.kind === "paypal_completed") {
+                assert.deepEqual(calls.drafts, [expectedDraft]);
+                continue;
+            }
+            assert.equal(calls.drafts.length, 0);
+            const { printfulItems, shippingMethodId } = parsePendingPrintfulItems(calls.items)!;
+            const meta = calls.items.find((item) => item.product_name.startsWith("Shipping"))!.variant_name;
+            const details = flow.deferredDraftDetails(printfulItems, meta, quote.total);
+            const draft = flow.printfulDraftRequest({ ...details, address: quote.address, shippingMethodId }, customer, result.orderNumber);
+            assert.deepEqual(draft, expectedDraft);
+            for (const metadata of ["[PF 5046421132x2,1234x1 ship STANDARD]", meta.replace("7000", "7100")]) {
+                const fallback = flow.deferredDraftDetails(printfulItems, metadata, quote.total);
+                assert.deepEqual(fallback, { items: printfulItems });
+            }
+        }
+    });
+
+    test("Printful drafts use retail values without changing fulfilment costs or confirming an order", async (t) => {
+        const { createPrintfulOrder } = await import("../src/lib/printful.ts");
+        const originalToken = process.env.PRINTFUL_ACCESS_TOKEN;
+        const originalStore = process.env.PRINTFUL_STORE_ID;
+        process.env.PRINTFUL_ACCESS_TOKEN = "test";
+        process.env.PRINTFUL_STORE_ID = "test";
+        t.after(() => {
+            if (originalToken === undefined) delete process.env.PRINTFUL_ACCESS_TOKEN;
+            else process.env.PRINTFUL_ACCESS_TOKEN = originalToken;
+            if (originalStore === undefined) delete process.env.PRINTFUL_STORE_ID;
+            else process.env.PRINTFUL_STORE_ID = originalStore;
+        });
+        const requests: unknown[] = [];
+        t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+            assert.equal(url, "https://api.printful.com/orders");
+            requests.push(JSON.parse(String(init.body)));
+            return Response.json({ result: { id: 555, status: "draft" } });
+        });
+        const quote = taxableQuote();
+        const { recipient, items, externalId, shippingMethodId, retailCosts } = flow.printfulDraftRequest(quote, customer, "STG-1");
+        await createPrintfulOrder(recipient, items, externalId, shippingMethodId, retailCosts);
+        const legacyItems = [{ sync_variant_id: 123, quantity: 1 }];
+        await createPrintfulOrder(recipient, legacyItems, "STG-2", shippingMethodId);
+        assert.deepEqual(requests, [
+            {
+                recipient, items: [{ sync_variant_id: 5046421132, quantity: 1, retail_price: "70.00" }],
+                retail_costs: { currency: "USD", shipping: "8.79", tax: "3.15" },
+                shipping: "STANDARD", external_id: "STG-1",
+            },
+            { recipient, items: legacyItems, shipping: "STANDARD", external_id: "STG-2" },
+        ]);
     });
 });

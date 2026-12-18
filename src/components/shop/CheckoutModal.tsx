@@ -18,6 +18,7 @@ import { useCart } from "@/context/CartContext";
 import { toast } from "react-hot-toast";
 import { cn } from "@/lib/utils";
 import {
+    countryNeedsPostalCode,
     countryNeedsRegion,
     normalizeCustomer,
     normalizeShippingAddress,
@@ -49,6 +50,7 @@ type FieldName = keyof FormData;
 
 interface QuotedRate extends MerchShippingRate {
     displayName: string;
+    salesTax: number;
     total: number;
     quoteToken: string;
 }
@@ -68,6 +70,7 @@ interface OrderComplete {
     orderNumber: string | null;
     total: number;
     shippingCost: number;
+    salesTax: number;
     method: "PayPal" | "Cash App";
     /** paypal_direct: saved, buyer sent to PayPal to pay Shadow directly; not paid yet */
     state: "paid" | "pending" | "cashapp" | "unrecorded" | "paypal_direct";
@@ -141,7 +144,6 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
     const [step, setStep] = useState<"address" | "payment">("address");
     const [isQuoting, setIsQuoting] = useState(false);
     const [quote, setQuote] = useState<ShippingQuote | null>(null);
-    const [selectedRateId, setSelectedRateId] = useState<string>("");
 
     const [paymentMethod, setPaymentMethod] = useState<"paypal" | "cashapp">("paypal");
     const [cashappReference, setCashappReference] = useState("");
@@ -189,7 +191,6 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
     const resetQuote = (message?: string) => {
         setQuote(null);
         setStep("address");
-        setSelectedRateId("");
         paymentTokensRef.current.clear();
         if (message) {
             setPaymentError(message);
@@ -239,10 +240,11 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
         setFormData((prev) => ({
             ...prev,
             [name]: value,
-            // Switching country clears a state that belonged to the old one.
-            ...(name === "country" ? { state: "" } : {}),
+            ...(name === "country" ? { state: "", zip: "" } : {}),
         }));
-        if (errors[name as FieldName]) {
+        if (name === "country") {
+            setErrors((prev) => ({ ...prev, country: undefined, state: undefined, zip: undefined }));
+        } else if (errors[name as FieldName]) {
             setErrors((prev) => ({ ...prev, [name]: undefined }));
         }
     };
@@ -300,6 +302,9 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
             }
 
             const rates: QuotedRate[] = data.rates || [];
+            if (!rates[0]?.quoteToken || !Number.isFinite(rates[0].salesTax) || !Number.isFinite(rates[0].total)) {
+                throw new Error("Could not verify shipping and tax. Please try again.");
+            }
             setQuote({
                 items: data.items,
                 subtotal: data.subtotal,
@@ -309,7 +314,6 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                 cartKey: cartKeyAtRequest,
                 addressKey: addressKeyAtRequest,
             });
-            setSelectedRateId(rates[0]?.id || "");
             paymentTokensRef.current.clear();
             setStep("payment");
         } catch (err) {
@@ -321,7 +325,9 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
         }
     };
 
-    const activeRate = (showPayment && quote?.rates.find((r) => r.id === selectedRateId)) || null;
+    const activeRate = showPayment ? quote.rates[0] : null;
+    const deliveryWindow = formatDeliveryWindow(activeRate?.minDeliveryDate, activeRate?.maxDeliveryDate);
+    const displayTax = activeRate?.salesTax ?? 0;
     const currency = quote?.currency || "USD";
     const displaySubtotal = quote ? quote.subtotal : cartTotal;
     const displayShipping = activeRate ? activeRate.rate : 0;
@@ -335,6 +341,7 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
             orderNumber: order.orderNumber,
             total: order.amount,
             shippingCost: order.shippingCost ?? displayShipping,
+            salesTax: order.salesTax ?? displayTax,
             method: "PayPal",
             state: "paypal_direct",
             reference: order.orderNumber,
@@ -381,6 +388,7 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                 orderNumber: data.orderNumber,
                 total: data.total,
                 shippingCost: data.shippingCost,
+                salesTax: data.salesTax ?? displayTax,
                 method: "Cash App",
                 state: "cashapp",
                 reference: cashappReference,
@@ -424,9 +432,13 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
             </p>
         ) : null;
 
-    const needsRegion = countryNeedsRegion(formData.country);
-    const regions = needsRegion ? SHIP_REGIONS[formData.country as "US" | "CA" | "AU"] : [];
-    const regionLabel = formData.country === "CA" ? "Province / Territory" : formData.country === "US" ? "State" : "State / Territory";
+    const country = formData.country;
+    const needsRegion = countryNeedsRegion(country);
+    const regions = needsRegion ? SHIP_REGIONS[country] : [];
+    const regionLabel = needsRegion
+        ? { CA: "Province / Territory", US: "State", AU: "State / Territory", JP: "Prefecture" }[country]
+        : "";
+    const example = postalExample(country);
 
     return (
         <AnimatePresence>
@@ -508,15 +520,19 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                                 </h3>
                                 <p className="text-[15px] text-[#3E443B] max-w-sm mx-auto leading-relaxed">
                                     {orderComplete.state === "paid" &&
-                                        `Your PayPal payment of ${formatUsd(orderComplete.total)} (including ${formatUsd(orderComplete.shippingCost)} shipping) is confirmed. We'll send tracking to ${formData.email} once Printful ships.`}
+                                        `Your PayPal payment of ${formatUsd(orderComplete.total)} is confirmed. We'll send tracking to ${formData.email} once Printful ships.`}
                                     {orderComplete.state === "pending" &&
                                         `PayPal is still processing your payment of ${formatUsd(orderComplete.total)}. We'll start on your order as soon as PayPal releases it and email ${formData.email}.`}
                                     {orderComplete.state === "unrecorded" &&
                                         `PayPal took your payment of ${formatUsd(orderComplete.total)}, and we've been notified. We'll email ${formData.email} to confirm your order shortly. Please don't pay again.`}
                                     {orderComplete.state === "cashapp" &&
-                                        `Your order of ${formatUsd(orderComplete.total)} (including ${formatUsd(orderComplete.shippingCost)} shipping) is logged. Shadow will verify your Cash App payment (${orderComplete.reference}) and start fulfillment.`}
+                                        `Your order of ${formatUsd(orderComplete.total)} is logged. Shadow will verify your Cash App payment (${orderComplete.reference}) and start fulfillment.`}
                                     {orderComplete.state === "paypal_direct" &&
-                                        `Total ${formatUsd(orderComplete.total)}, including ${formatUsd(orderComplete.shippingCost)} shipping, to pay on PayPal.`}
+                                        `Total due on PayPal is ${formatUsd(orderComplete.total)}.`}
+                                </p>
+                                <p className="text-sm text-[#61675E]">
+                                    Includes {formatUsd(orderComplete.shippingCost)} shipping
+                                    {orderComplete.salesTax > 0 && ` and ${formatUsd(orderComplete.salesTax)} NY sales tax`}.
                                 </p>
                                 {orderComplete.state === "paypal_direct" && orderComplete.direct && (
                                     <div className="max-w-sm mx-auto">
@@ -624,13 +640,14 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                                         </div>
                                         <div>
                                             <label htmlFor="checkout-zip" className={labelClasses}>
-                                                {formData.country === "US" ? "ZIP code" : "Postal code"}
+                                                {country === "US" ? "ZIP code" : "Postal code"}
+                                                {!countryNeedsPostalCode(country) && " (optional)"}
                                             </label>
                                             <input
                                                 type="text"
                                                 autoComplete="postal-code"
                                                 maxLength={20}
-                                                placeholder={`e.g. ${postalExample(formData.country)}`}
+                                                placeholder={example ? `e.g. ${example}` : undefined}
                                                 {...fieldProps("zip")}
                                             />
                                             {fieldError("zip")}
@@ -642,10 +659,9 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                                             <span>Estimated subtotal ({cart.reduce((s, i) => s + i.quantity, 0)} items)</span>
                                             <span className="font-mono font-bold text-[#141714]">{formatUsd(cartTotal)}</span>
                                         </div>
-                                        <div className="flex justify-between text-xs text-[#61675E]">
-                                            <span>Prices &amp; shipping</span>
-                                            <span>Confirmed with Printful on the next step</span>
-                                        </div>
+                                        <p className="text-xs text-[#61675E]">
+                                            We’ll calculate shipping and any NY sales tax for your address before you pay.
+                                        </p>
                                     </div>
                                 </div>
 
@@ -658,60 +674,30 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                                         {isQuoting ? (
                                             <>
                                                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden />
-                                                Calculating Printful Shipping…
+                                                Calculating shipping and tax…
                                             </>
                                         ) : (
-                                            "Calculate Shipping & Pay →"
+                                            "Review Shipping & Total →"
                                         )}
                                     </button>
                                 </div>
                             </form>
                         ) : (
                             <div className="flex-1 overflow-y-auto p-5 space-y-5">
-                                {/* Shipping options from Printful */}
-                                <fieldset className="space-y-2">
-                                    <legend className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#365332] flex items-center gap-2 mb-2">
-                                        <Truck className="w-3.5 h-3.5" aria-hidden />
-                                        Shipping Method
-                                    </legend>
-                                    <div className="space-y-2">
-                                        {quote?.rates.map((rate) => {
-                                            const selected = activeRate?.id === rate.id;
-                                            const deliveryWindow = formatDeliveryWindow(rate.minDeliveryDate, rate.maxDeliveryDate);
-                                            return (
-                                                <label
-                                                    key={rate.id}
-                                                    className={cn(
-                                                        "w-full flex cursor-pointer items-center justify-between gap-3 rounded-xl border-2 px-3.5 py-3 text-left transition-all has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[#365332]",
-                                                        selected
-                                                            ? "border-[#141714] bg-white shadow-sm"
-                                                            : "border-[#141714]/15 bg-white/70 hover:border-[#365332]"
-                                                    )}
-                                                >
-                                                    <input
-                                                        type="radio"
-                                                        name="shipping-rate"
-                                                        value={rate.id}
-                                                        checked={selected}
-                                                        onChange={() => setSelectedRateId(rate.id)}
-                                                        className="sr-only"
-                                                    />
-                                                    <span className="min-w-0">
-                                                        <span className="block text-sm font-bold text-[#141714]">{rate.displayName}</span>
-                                                        {deliveryWindow && (
-                                                            <span className="block text-xs text-[#61675E] mt-0.5">
-                                                                Estimated delivery {deliveryWindow}
-                                                            </span>
-                                                        )}
-                                                    </span>
-                                                    <span className="font-mono text-sm font-bold text-[#365332] shrink-0">
-                                                        {formatUsd(rate.rate, currency)}
-                                                    </span>
-                                                </label>
-                                            );
-                                        })}
-                                    </div>
-                                </fieldset>
+                                <div className="rounded-xl border-2 border-[#141714]/10 bg-white p-4">
+                                    <p className="flex items-center gap-2 text-sm font-bold text-[#141714]">
+                                        <Truck className="w-4 h-4" aria-hidden />
+                                        {activeRate?.displayName}
+                                    </p>
+                                    {deliveryWindow && (
+                                        <p className="text-xs text-[#61675E] mt-1">Estimated delivery {deliveryWindow}</p>
+                                    )}
+                                    {country !== "US" && (
+                                        <p className="text-xs text-[#61675E] mt-1">
+                                            Import duties and local taxes may be due on delivery.
+                                        </p>
+                                    )}
+                                </div>
 
                                 {/* Verified Order Summary */}
                                 <div className="rounded-xl border-2 border-[#141714]/10 bg-white p-4 space-y-2 text-sm">
@@ -725,24 +711,30 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                                         </div>
                                     ))}
                                     {pricesUpdated && (
-                                        <p className="text-xs text-[#61675E]">Prices are Printful&apos;s current prices and may differ from when you added items.</p>
+                                        <p className="text-xs text-[#61675E]">Prices have changed since you added these items. Review the updated total before paying.</p>
                                     )}
                                     <div className="flex justify-between text-[#3E443B] pt-2 border-t border-[#141714]/10">
                                         <span>Subtotal</span>
                                         <span className="font-mono">{formatUsd(displaySubtotal, currency)}</span>
                                     </div>
                                     <div className="flex justify-between text-[#3E443B]">
-                                        <span>Shipping ({activeRate?.displayName || "choose a method"})</span>
+                                        <span>Shipping</span>
                                         <span className="font-mono">{formatUsd(displayShipping, currency)}</span>
                                     </div>
+                                    {quote?.address.country === "US" && quote.address.state === "NY" && (
+                                        <div className="flex justify-between text-[#3E443B]">
+                                            <span>NY sales tax</span>
+                                            <span className="font-mono">{formatUsd(displayTax, currency)}</span>
+                                        </div>
+                                    )}
                                     <div className="flex justify-between font-bold text-base pt-2 border-t border-[#141714]/10 text-[#141714]">
-                                        <span>Total Due</span>
+                                        <span>Total due ({currency})</span>
                                         <span className="font-mono text-[#365332]">{formatUsd(displayTotal, currency)}</span>
                                     </div>
                                     {quote?.address && (
                                         <p className="pt-2 border-t border-[#141714]/10 text-xs text-[#61675E]">
                                             Ships to {quote.address.street}, {quote.address.city}
-                                            {quote.address.state ? `, ${quote.address.state}` : ""} {quote.address.zip}, {quote.address.country}
+                                            {quote.address.state ? `, ${quote.address.state}` : ""}{quote.address.zip ? ` ${quote.address.zip}` : ""}, {quote.address.country}
                                         </p>
                                     )}
                                 </div>
@@ -790,7 +782,7 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                                 {paymentMethod === "paypal" ? (
                                     <div className="min-h-[120px]">
                                         {!activeRate ? (
-                                            <p className="text-sm text-[#61675E]">Choose a shipping method above.</p>
+                                            <p className="text-sm text-[#61675E]">Please recalculate shipping.</p>
                                         ) : paypalMode === null ? (
                                             <p role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-[#61675E]">
                                                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Getting PayPal ready…
@@ -870,6 +862,7 @@ export function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                                                                     orderNumber: result.orderNumber ?? null,
                                                                     total: result.total,
                                                                     shippingCost: result.shippingCost,
+                                                                    salesTax: result.salesTax ?? displayTax,
                                                                     method: "PayPal",
                                                                     state:
                                                                         result.recorded === false

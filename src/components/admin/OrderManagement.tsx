@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { Trash2, Check, X, Loader2, Truck, CheckCircle, Clock, Ban, RefreshCw, ChevronDown, AlertTriangle } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { describeOrderPayment, directPayPalEmail } from "@/lib/shop-paypal";
+import { isProductLine } from "@/lib/shop-order-lines";
 
 /** The PayPal account direct-pay buyers were sent to pay */
 const DIRECT_PAY_TO = directPayPalEmail({ NEXT_PUBLIC_PAYPAL_DIRECT_EMAIL: process.env.NEXT_PUBLIC_PAYPAL_DIRECT_EMAIL });
@@ -286,18 +287,24 @@ export function OrderManagement() {
                                             <div>
                                                 <span className="text-noir-ash">Items:</span>{" "}
                                                 <span className="text-foreground">
-                                                    {order.items.map(i => `${i.product_name} x${i.quantity}`).join(", ")}
+                                                    {order.items.filter(isProductLine).map(i => `${i.product_name} x${i.quantity}`).join(", ")}
                                                 </span>
                                             </div>
                                             <div>
                                                 <span className="text-noir-ash">Total:</span>{" "}
                                                 <span className="text-green-400 font-bold">${Number(order.total).toFixed(2)}</span>
+                                                {order.items.filter(i => !isProductLine(i)).map(i => (
+                                                    <p className="text-xs text-noir-ash" key={i.id}>
+                                                        {i.product_name} ${Number(i.price).toFixed(2)}
+                                                    </p>
+                                                ))}
                                             </div>
                                         </div>
                                         <div className="text-xs text-noir-ash mt-2">
                                             {isDigital
                                                 ? order.shipping_street
-                                                : `${order.shipping_city}, ${order.shipping_state} ${order.shipping_zip}`}{" "}
+                                                : [order.shipping_city, [order.shipping_state, order.shipping_zip].filter(Boolean).join(" "), order.shipping_country]
+                                                    .filter(Boolean).join(", ")}{" "}
                                             • {new Date(order.created_at).toLocaleDateString()}
                                         </div>
                                     </div>

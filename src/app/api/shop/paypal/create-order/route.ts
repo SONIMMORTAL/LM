@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { generateAccessToken, PAYPAL_API_BASE } from "@/lib/paypal";
+import { merchPayPalPurchaseUnit } from "@/lib/shop-paypal";
 import { PrintfulError, resolvePrintfulCartItems } from "@/lib/printful";
 import {
     centsEqual,
@@ -16,8 +17,8 @@ const limiter = new RateLimiter(10, 60_000);
 /**
  * Creates the PayPal order for exactly the quoted total. The browser sends only
  * the signed quote token and the buyer's contact details: items, prices,
- * shipping and address all come from the token, and item prices are re-checked
- * against Printful right now. The PayPal order is tagged with the quote ID and
+ * shipping, tax and address all come from the token, and item prices are re-checked
+ * against the current catalog. The PayPal order is tagged with the quote ID and
  * the reply carries a payment token binding PayPal order ID + quote + buyer +
  * the payee PayPal reported, which the capture route requires.
  */
@@ -60,9 +61,6 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: "PayPal is unavailable right now. Try Cash App or try again shortly." }, { status: 502 });
         }
 
-        const money = (value: number) => ({ currency_code: quote.currency, value: value.toFixed(2) });
-        const a = quote.address;
-
         const response = await fetch(`${PAYPAL_API_BASE}/v2/checkout/orders`, {
             method: "POST",
             headers: {
@@ -72,36 +70,7 @@ export async function POST(request: NextRequest) {
             },
             body: JSON.stringify({
                 intent: "CAPTURE",
-                purchase_units: [
-                    {
-                        custom_id: quote.id,
-                        description: "Loaf Wear merch",
-                        amount: {
-                            ...money(quote.total),
-                            breakdown: {
-                                item_total: money(quote.subtotal),
-                                shipping: money(quote.shippingCost),
-                            },
-                        },
-                        items: quote.items.map((i) => ({
-                            name: i.variantName.slice(0, 127),
-                            sku: String(i.syncVariantId),
-                            quantity: String(i.quantity),
-                            unit_amount: money(i.unitPrice),
-                            category: "PHYSICAL_GOODS",
-                        })),
-                        shipping: {
-                            name: { full_name: customer.value.name },
-                            address: {
-                                address_line_1: a.street,
-                                admin_area_2: a.city,
-                                ...(a.state ? { admin_area_1: a.state } : {}),
-                                postal_code: a.zip,
-                                country_code: a.country,
-                            },
-                        },
-                    },
-                ],
+                purchase_units: [merchPayPalPurchaseUnit(quote, customer.value.name)],
                 application_context: {
                     brand_name: "Loaf Records",
                     shipping_preference: "SET_PROVIDED_ADDRESS",
@@ -159,6 +128,7 @@ export async function POST(request: NextRequest) {
             paymentToken,
             subtotal: quote.subtotal,
             shippingCost: quote.shippingCost,
+            salesTax: quote.salesTax ?? 0,
             total: quote.total,
             currency: quote.currency,
         });

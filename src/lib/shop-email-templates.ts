@@ -20,6 +20,7 @@ export interface MerchOrderEmail {
     items: Array<{ name: string; variantName: string; quantity: number; price: number }>;
     subtotal: number;
     shippingCost: number;
+    salesTax?: number;
     shippingMethod: string;
     total: number;
     paymentMethod: "PayPal" | "Cash App";
@@ -147,6 +148,10 @@ function totalsRows(order: MerchOrderEmail, color: string): string {
                             <td style="padding: 10px 12px; text-align: right; color: ${color};">${money(order.shippingCost)}</td>
                         </tr>
                         <tr>
+                            <td colspan="2" style="padding: 10px 12px; text-align: right; color: ${color};">Sales tax:</td>
+                            <td style="padding: 10px 12px; text-align: right; color: ${color};">${money(order.salesTax ?? 0)}</td>
+                        </tr>
+                        <tr>
                             <td colspan="2" style="padding: 15px 12px; text-align: right; font-weight: bold; font-size: 18px;">TOTAL:</td>
                             <td style="padding: 15px 12px; text-align: right; font-weight: bold; font-size: 18px; color: #86efac;">${money(order.total)}</td>
                         </tr>`;
@@ -155,7 +160,7 @@ function totalsRows(order: MerchOrderEmail, color: string): string {
 function addressBlock(order: MerchOrderEmail): string {
     const s = order.shipping;
     return `${escapeHtml(s.street)}<br/>
-                    ${escapeHtml(s.city)}${s.state ? `, ${escapeHtml(s.state)}` : ""} ${escapeHtml(s.zip)}<br/>
+                    ${escapeHtml(s.city)}${s.state ? `, ${escapeHtml(s.state)}` : ""}${s.zip ? ` ${escapeHtml(s.zip)}` : ""}<br/>
                     ${escapeHtml(s.country)}`;
 }
 

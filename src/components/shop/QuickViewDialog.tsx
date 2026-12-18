@@ -12,6 +12,7 @@ import {
     extractRackOptions,
     formatRackPrice,
     resolveColorHex,
+    variantInStock,
     type RackProductItem,
 } from "@/lib/shop-rack-catalog";
 import { cn } from "@/lib/utils";
@@ -81,13 +82,12 @@ function QuickViewContent({ item, onClose }: { item: RackProductItem; onClose: (
     // Sync initial selection if variants arrived asynchronously via SWR
     const activeColor = selectedColor && colors.includes(selectedColor) ? selectedColor : (colors[0] ?? null);
     const availableSizesForColor = useMemo(() => {
-        if (!activeColor) return sizes;
         const subset = variants
-            .filter((v) => v.color === activeColor)
+            .filter((v) => (!activeColor || v.color === activeColor) && variantInStock(v))
             .map((v) => v.size)
             .filter((s): s is string => Boolean(s));
-        return subset.length > 0 ? Array.from(new Set(subset)) : sizes;
-    }, [activeColor, sizes, variants]);
+        return Array.from(new Set(subset));
+    }, [activeColor, variants]);
 
     const activeSize =
         selectedSize && availableSizesForColor.includes(selectedSize)
@@ -100,15 +100,14 @@ function QuickViewContent({ item, onClose }: { item: RackProductItem; onClose: (
                 (v) =>
                     (!activeColor || v.color === activeColor) &&
                     (!activeSize || v.size === activeSize)
-            ) ??
-            variants[0] ??
-            null
+            ) ?? null
         );
     }, [variants, activeColor, activeSize]);
 
     const unitPrice = activeVariant
         ? Number.parseFloat(activeVariant.retail_price)
         : item.defaultPrice;
+    const inStock = activeVariant && variantInStock(activeVariant) && Number.isFinite(unitPrice) && unitPrice > 0;
 
     // Show our clean transparent hanger cutout for the primary colorway, and switch
     // to Printful's variant mockup when the user toggles into a secondary colorway.
@@ -123,7 +122,7 @@ function QuickViewContent({ item, onClose }: { item: RackProductItem; onClose: (
         ownFront ?? (!isDefaultColor && variantPreviewUrl ? variantPreviewUrl : item.meta.cutoutSrc);
 
     const handleAddToCart = () => {
-        if (!activeVariant || !Number.isFinite(unitPrice) || unitPrice <= 0) return;
+        if (!activeVariant || !inStock) return;
 
         addToCart({
             productId: item.product.id,
@@ -260,13 +259,13 @@ function QuickViewContent({ item, onClose }: { item: RackProductItem; onClose: (
                         <button
                             type="button"
                             onClick={handleAddToCart}
-                            disabled={!activeVariant || unitPrice <= 0}
+                            disabled={!inStock}
                             className={cn(
                                 "flex-1 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-mono uppercase tracking-[0.16em] text-white transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                 justAdded ? "bg-emerald-700" : "bg-[#18181B] hover:bg-black"
                             )}
                         >
-                            {justAdded ? (
+                            {isLoading ? "Loading…" : !inStock ? "Unavailable" : justAdded ? (
                                 <>
                                     <Check className="h-4 w-4" />
                                     <span>Added to Bag</span>

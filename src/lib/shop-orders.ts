@@ -13,28 +13,26 @@ import { announceSale } from "@/lib/release-sales";
 import { generateDownloadToken } from "@/lib/token";
 import {
     createPrintfulOrder,
-    getPrintfulShippingRates,
+    quotePrintfulShipping,
     PrintfulError,
     resolvePrintfulCartItems,
-    validatePrintfulRecipient,
 } from "@/lib/printful";
+import { lookupNYJurisdiction } from "@/lib/ny-jurisdiction";
 import {
     buildQuote,
-    cleanRateName,
     newQuoteId,
     parsePendingPrintfulItems,
     parsePrintfulOrderIdFromItems,
-    roundCents,
     signShopQuoteToken,
     type MerchCartItemInput,
     type MerchShippingRate,
     type NormalizedCustomer,
     type NormalizedShippingAddress,
     type ResolvedMerchItem,
-    type ShopQuote,
 } from "@/lib/shop-checkout";
 import {
     buildOrderEmail,
+    deferredDraftDetails,
     formatOrderTimestamp,
     generateOrderNumber,
     printfulDraftRequest,
@@ -55,6 +53,7 @@ import { generateDigitalOrderNumber, markedPaidVariant } from "@/lib/shop-paypal
 
 export interface QuotedRate extends MerchShippingRate {
     displayName: string;
+    salesTax: number;
     total: number;
     quoteToken: string;
 }
@@ -67,12 +66,7 @@ export interface MerchQuoteResult {
     rates: QuotedRate[];
 }
 
-/**
- * Price a cart for an address entirely from Printful: current (uncached) retail
- * prices, live shipping rates, and Printful's own check that it will accept the
- * address. Every rate comes back with a signed quote token; payment routes
- * charge exactly what's in the token.
- */
+/** Sign only the service, prices and destination tax verified by the server. */
 export async function quoteMerchOrder(input: {
     address: NormalizedShippingAddress;
     items: MerchCartItemInput[];
@@ -91,29 +85,24 @@ export async function quoteMerchOrder(input: {
         zip: input.address.zip,
         country_code: input.address.country,
     };
-    const [rates] = await Promise.all([
-        getPrintfulShippingRates(
-            recipient,
-            items.map((i) => ({ variant_id: i.catalogVariantId, quantity: i.quantity }))
-        ),
-        validatePrintfulRecipient(
-            { ...recipient, name: input.recipientName || "Loaf Wear Customer" },
-            items.map((i) => ({ sync_variant_id: i.syncVariantId, quantity: i.quantity }))
-        ),
+    const [rate, nyJurisdiction] = await Promise.all([
+        quotePrintfulShipping({ ...recipient, name: input.recipientName || "Loaf Wear Customer" }, items),
+        input.address.country === "US" && input.address.state === "NY" ? lookupNYJurisdiction(input.address) : null,
     ]);
-
-    const quotedRates = rates.map((rate) => {
-        const quote = buildQuote({ id: newQuoteId(), items, rate, address: input.address });
-        return {
+    const quote = buildQuote({ id: newQuoteId(), items, rate, address: input.address, nyJurisdiction });
+    return {
+        items,
+        subtotal: quote.subtotal,
+        currency,
+        address: input.address,
+        rates: [{
             ...rate,
-            displayName: cleanRateName(rate.name),
+            displayName: quote.shippingMethodName,
+            salesTax: quote.salesTax,
             total: quote.total,
             quoteToken: signShopQuoteToken(quote),
-        };
-    });
-
-    const subtotal = roundCents(items.reduce((sum, i) => sum + i.lineTotal, 0));
-    return { items, subtotal, currency, address: input.address, rates: quotedRates };
+        }],
+    };
 }
 
 const orderDeps: OrderFlowDeps = {
@@ -145,7 +134,7 @@ const orderDeps: OrderFlowDeps = {
         }
     },
     async createPrintfulDraft(request) {
-        return createPrintfulOrder(request.recipient, request.items, request.externalId, request.shippingMethodId);
+        return createPrintfulOrder(request.recipient, request.items, request.externalId, request.shippingMethodId, request.retailCosts);
     },
     sendOwnerEmail: sendOrderNotification,
     sendCustomerEmail: sendOrderConfirmation,
@@ -376,6 +365,9 @@ export async function createDraftForPaidOrder(
 
     const pending = parsePendingPrintfulItems(items);
     if (!pending || !metaRow) return { created: false };
+    if (!order.shipping_country?.trim()) {
+        return { created: false, error: "The saved order is missing its destination country. Verify the address before creating a draft in Printful." };
+    }
 
     // Claim the order first (compare-and-swap on its metadata line), so two Paid updates at the
     // same time (two admin tabs, a double click) can't both create a Printful draft.
@@ -412,34 +404,27 @@ export async function createDraftForPaidOrder(
         email: order.customer_email,
         phone: order.customer_phone,
     };
-    const quoteLike: Pick<ShopQuote, "items" | "address" | "shippingMethodId"> = {
-        items: pending.printfulItems.map((i) => ({
-            productId: 0,
-            syncVariantId: i.syncVariantId,
-            catalogVariantId: 0,
-            name: "",
-            variantName: "",
-            unitPrice: 0,
-            quantity: i.quantity,
-        })),
+    const quoteLike = {
+        ...deferredDraftDetails(pending.printfulItems, unclaimed, order.total),
         address: {
             street: order.shipping_street,
             city: order.shipping_city,
             state: order.shipping_state || "",
-            zip: order.shipping_zip,
-            country: order.shipping_country,
+            zip: order.shipping_zip ?? "",
+            country: order.shipping_country.trim().toUpperCase(),
         },
         shippingMethodId: pending.shippingMethodId,
     };
     const request = printfulDraftRequest(quoteLike, customer, order.order_number);
-    const draft = await createPrintfulOrder(request.recipient, request.items, request.externalId, request.shippingMethodId);
+    const draft = await orderDeps.createPrintfulDraft(request);
     if (!draft.success || !draft.orderId) {
         await release();
         return { created: false, error: `Printful said "${draft.error || "draft failed"}". Create it in Printful by hand` };
     }
 
     await orderDeps.setPrintfulOrderId(orderId, draft.orderId);
-    const updated = `${markedPaidVariant(unclaimed.replace(/\s*·\s*\[PF [^\]]*\]/i, ""))} · [Printful #${draft.orderId}]`;
+    const metadata = unclaimed.replace(/\s*·\s*\[(?:PF|Retail USD) [^\]]*\]/gi, "");
+    const updated = `${markedPaidVariant(metadata)} · [Printful #${draft.orderId}]`;
     await supabaseAdmin.from("order_items").update({ variant_name: updated }).eq("id", metaRow.id);
     return { created: true, printfulOrderId: draft.orderId };
 }

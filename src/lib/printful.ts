@@ -3,7 +3,9 @@ import {
     type MerchCartItemInput,
     type MerchShippingRate,
     type ResolvedMerchItem,
-} from "./shop-checkout";
+} from "./shop-checkout.ts";
+import { clothingPriceUSD } from "./shop-pricing.ts";
+import { variantInStock } from "./shop-rack-catalog.ts";
 
 export interface PrintfulProduct {
     id: number;
@@ -24,6 +26,7 @@ export interface PrintfulProductDetails {
         sync_product_id: number;
         name: string;
         synced: boolean;
+        is_ignored?: boolean;
         variant_id: number;
         retail_price: string;
         currency: string;
@@ -60,6 +63,40 @@ export interface PrintfulProductDetails {
 }
 
 const PRINTFUL_API_URL = "https://api.printful.com";
+
+/** Apply the same storefront prices to cached product pages and uncached checkout data. */
+function withStorePrices(details: PrintfulProductDetails): PrintfulProductDetails {
+    const price = clothingPriceUSD(details.sync_product.id);
+    if (price === undefined) return details;
+    return {
+        ...details,
+        sync_variants: details.sync_variants.map((variant) =>
+            !variant.currency || variant.currency === "USD"
+                ? { ...variant, retail_price: price.toFixed(2) }
+                : variant
+        ),
+    };
+}
+
+// Printful's sync API can keep reporting "active" sizes of the shell jacket
+// after catalog product 790 disappears. Recheck so a relisting recovers automatically.
+async function storefrontProduct(details: PrintfulProductDetails): Promise<PrintfulProductDetails> {
+    const priced = withStorePrices(details);
+    const shell = 790;
+    if (!priced.sync_variants.some((v) => v.product?.product_id === shell)) return priced;
+    const headers = printfulHeaders();
+    if (!headers) return priced;
+    const listing = await fetch(`${PRINTFUL_API_URL}/products/${shell}`, {
+        headers, next: { revalidate: 3600 },
+    }).catch(() => null);
+    if (listing?.status !== 404) return priced;
+    return {
+        ...priced,
+        sync_variants: priced.sync_variants.map((v) => v.product?.product_id === shell
+            ? { ...v, availability_status: "unavailable" }
+            : v),
+    };
+}
 
 export async function getPrintfulProducts() {
     const token = process.env.PRINTFUL_ACCESS_TOKEN;
@@ -115,9 +152,7 @@ export async function getPrintfulProduct(id: number) {
         }
 
         const data = await response.json();
-        const details = data.result as PrintfulProductDetails;
-        
-        return details;
+        return data?.result ? await storefrontProduct(data.result) : null;
     } catch (error) {
         console.error(`Failed to fetch Printful product ${id}:`, error);
         return null;
@@ -139,6 +174,13 @@ export interface PrintfulOrderRecipient {
 export interface PrintfulOrderItem {
     sync_variant_id: number;
     quantity: number;
+    retail_price?: string;
+}
+
+export interface PrintfulRetailCosts {
+    currency: "USD";
+    shipping: string;
+    tax: string;
 }
 
 export interface PrintfulOrderResponse {
@@ -206,8 +248,7 @@ function printfulMessage(data: unknown, fallback: string): string {
 }
 
 /**
- * Checkout-only product lookup: never cached, so the price charged is Printful's
- * current retail_price (product pages keep using the cached getPrintfulProduct).
+ * Checkout fetches current stock and any variant prices not set by the store.
  */
 async function getPrintfulProductForCheckout(id: number): Promise<PrintfulProductDetails | null> {
     const headers = printfulHeaders();
@@ -225,7 +266,7 @@ async function getPrintfulProductForCheckout(id: number): Promise<PrintfulProduc
         throw new PrintfulError(UNAVAILABLE, 503);
     }
     const data = await response.json();
-    return (data?.result as PrintfulProductDetails) ?? null;
+    return data?.result ? withStorePrices(data.result) : null;
 }
 
 /**
@@ -251,7 +292,7 @@ export async function resolvePrintfulCartItems(items: MerchCartItemInput[]): Pro
         if (!details || !variant || details.sync_product.is_ignored) {
             throw new PrintfulError("One or more items in your bag are no longer available. Remove them and try again.", 400);
         }
-        if (variant.synced === false || (variant.availability_status && variant.availability_status !== "active")) {
+        if (!variantInStock(variant)) {
             throw new PrintfulError(`${variant.name} is out of stock right now. Remove it from your bag to continue.`, 400);
         }
 
@@ -281,7 +322,7 @@ export async function resolvePrintfulCartItems(items: MerchCartItemInput[]): Pro
  * guessed fallback: if Printful can't quote, checkout stops and asks the buyer
  * to retry, so nobody is charged a made-up shipping price.
  */
-export async function getPrintfulShippingRates(
+async function getPrintfulShippingRates(
     recipient: PrintfulShippingRecipient,
     items: Array<{ variant_id: number; quantity: number }>
 ): Promise<MerchShippingRate[]> {
@@ -325,14 +366,14 @@ export async function getPrintfulShippingRates(
         .map((r) => ({
             id: String(r.id || "").trim(),
             name: String(r.name || "Standard Shipping").trim(),
-            rate: roundCents(Number.parseFloat(String(r.rate ?? ""))),
+            rate: shippingUSD(r.rate, r.currency),
             currency: String(r.currency || ""),
             minDeliveryDays: typeof r.minDeliveryDays === "number" ? r.minDeliveryDays : undefined,
             maxDeliveryDays: typeof r.maxDeliveryDays === "number" ? r.maxDeliveryDays : undefined,
             minDeliveryDate: typeof r.minDeliveryDate === "string" ? r.minDeliveryDate : undefined,
             maxDeliveryDate: typeof r.maxDeliveryDate === "string" ? r.maxDeliveryDate : undefined,
         }))
-        .filter((r) => r.id && r.currency === "USD" && Number.isFinite(r.rate) && r.rate >= 0);
+        .filter((r) => /^[A-Z0-9_-]+$/i.test(r.id));
 
     if (rates.length === 0) {
         throw new PrintfulError("Printful doesn't offer shipping to that address. Check it and try again.", 400);
@@ -340,16 +381,25 @@ export async function getPrintfulShippingRates(
     return rates;
 }
 
-/**
- * Ask Printful whether it will accept this recipient (state/ZIP match etc.)
- * using its cost estimate endpoint, which creates no order. Address problems
- * come back as a 400 for the form; if Printful itself is down we don't block,
- * because the rates call just succeeded and the order flow flags failures.
- */
-export async function validatePrintfulRecipient(
+function shippingUSD(value: unknown, currency: unknown): number {
+    const amount = typeof value === "string" && /^\d+(\.\d+)?$/.test(value) ? Number(value) : value;
+    if (currency !== "USD" || typeof amount !== "number" || !Number.isFinite(amount) || roundCents(amount) <= 0) {
+        throw new PrintfulError("Couldn't confirm the shipping cost. Please try again in a minute.", 503);
+    }
+    return roundCents(amount);
+}
+
+/** Confirm the selected service against the cost of fulfilling these exact synced items.
+ * Printful's wholesale tax and VAT are separate from the buyer's retail sales tax. */
+export async function quotePrintfulShipping(
     recipient: PrintfulShippingRecipient & { name: string },
-    items: Array<{ sync_variant_id: number; quantity: number }>
-): Promise<void> {
+    items: ResolvedMerchItem[],
+): Promise<MerchShippingRate> {
+    const rates = await getPrintfulShippingRates(
+        recipient,
+        items.map((i) => ({ variant_id: i.catalogVariantId, quantity: i.quantity })),
+    );
+    const selected = rates.reduce((highest, rate) => rate.rate > highest.rate ? rate : highest);
     const headers = printfulHeaders();
     if (!headers) throw new PrintfulError(UNAVAILABLE, 503);
     try {
@@ -357,27 +407,35 @@ export async function validatePrintfulRecipient(
             method: "POST",
             headers,
             body: JSON.stringify({
-                recipient: {
-                    name: recipient.name,
-                    address1: recipient.address1,
-                    city: recipient.city,
-                    country_code: recipient.country_code,
-                    ...(recipient.state_code ? { state_code: recipient.state_code } : {}),
-                    zip: recipient.zip,
-                },
-                items,
+                recipient,
+                shipping: selected.id,
+                items: items.map((item) => ({
+                    sync_variant_id: item.syncVariantId,
+                    quantity: item.quantity,
+                    retail_price: item.unitPrice.toFixed(2),
+                })),
             }),
             cache: "no-store",
         });
-        if (response.ok) return;
         const data = await response.json().catch(() => null);
-        if (response.status >= 400 && response.status < 500 && response.status !== 429) {
-            throw new PrintfulError(printfulMessage(data, "Printful can't ship to that address. Check the state and ZIP code."), 400);
+        if (response.ok) {
+            const costs = data?.result?.costs;
+            const shipping = shippingUSD(costs?.shipping, costs?.currency);
+            return { ...selected, rate: Math.max(selected.rate, shipping) };
         }
-        console.error(`Printful address check skipped: HTTP ${response.status}`);
+        if (response.status === 400 || response.status === 422) {
+            const message = printfulMessage(data, "Printful can't ship to that address. Check the address and postal code.");
+            const unavailable = message.match(/Item (\d+): Unavailable variant/i);
+            if (unavailable) {
+                const name = items[Number(unavailable[1])]?.variantName || "An item in your bag";
+                throw new PrintfulError(`${name} is unavailable. Remove it from your bag or choose another variant.`, 400);
+            }
+            throw new PrintfulError(message, 400);
+        }
+        throw new PrintfulError(UNAVAILABLE, 503);
     } catch (error) {
         if (error instanceof PrintfulError) throw error;
-        console.error("Printful address check skipped:", error instanceof Error ? error.message : error);
+        throw new PrintfulError(UNAVAILABLE, 503);
     }
 }
 
@@ -389,7 +447,8 @@ export async function createPrintfulOrder(
     recipient: PrintfulOrderRecipient,
     items: PrintfulOrderItem[],
     externalId?: string,
-    shippingMethod?: string
+    shippingMethod?: string,
+    retailCosts?: PrintfulRetailCosts
 ): Promise<{ success: boolean; orderId?: number; error?: string }> {
     const headers = printfulHeaders();
     if (!headers) {
@@ -403,7 +462,8 @@ export async function createPrintfulOrder(
             headers,
             body: JSON.stringify({
                 recipient,
-                items: items.map((item) => ({ sync_variant_id: item.sync_variant_id, quantity: item.quantity })),
+                items: items.map(({ sync_variant_id, quantity, retail_price }) => ({ sync_variant_id, quantity, retail_price })),
+                ...(retailCosts && { retail_costs: retailCosts }),
                 ...(shippingMethod && { shipping: shippingMethod }),
                 ...(externalId && { external_id: externalId }),
             }),

@@ -1,8 +1,8 @@
 /**
  * The room's clothing rack and accessory wall: every Printful product, sorted onto the rail
  * (garments) or the lit wall (pillow, phone cases, shoes, backpack), with the variant data
- * the garment card needs to sell it. Prices are Printful's own variant retail prices, passed
- * through and never worked out here; pictures are Printful's own mockups, our hanger
+ * the garment card needs to sell it. Prices come from the storefront catalog.
+ * Pictures are Printful's own mockups, our hanger
  * cutouts (public/shop-rack) and our Printful renders for the Commission tee (merch-mockups).
  *
  * GET /api/room/rack answers a RoomRackResponse built with buildRackResponse from
@@ -16,7 +16,8 @@
  */
 
 import { colorFront } from "../merch-mockups.ts";
-import { RACK_GARMENT_CONFIG, formatRackPrice, resolveColorHex, type HangerStyle } from "../shop-rack-catalog.ts";
+import { clothingPriceUSD } from "../shop-pricing.ts";
+import { RACK_GARMENT_CONFIG, formatRackPrice, resolveColorHex, variantInStock, type HangerStyle } from "../shop-rack-catalog.ts";
 import { ACCESSORY_SLOTS, RACK_RAIL, clamp, type AccessoryKind, type PropSlot } from "./stations.ts";
 
 export type { AccessoryKind, HangerStyle };
@@ -89,7 +90,7 @@ export interface RoomVariant {
     id: number;
     color: string | null;
     size: string | null;
-    /** Printful's retail_price for this variant */
+    /** Storefront retail price for this variant */
     price: number;
     currency: string;
     /** availability_status is "active" (or not given) */
@@ -251,7 +252,7 @@ export function toRoomMerch(details: PrintfulProductLike, collectionIndex = 0): 
         size: variant.size ?? null,
         price: Number.parseFloat(variant.retail_price),
         currency: variant.currency || "USD",
-        available: !variant.availability_status || variant.availability_status === "active",
+        available: variantInStock(variant),
         image: previewOf(variant)?.url ?? null,
     }));
 
@@ -316,6 +317,22 @@ export function toRoomMerch(details: PrintfulProductLike, collectionIndex = 0): 
         return { ...base, kind: "garment", category, hanger: config?.hanger ?? hangerFor(category) };
     }
     return { ...base, kind: "accessory", category: "Accessories", accessory: kind.kind === "accessory" ? kind.accessory : "other" };
+}
+
+/** The offline development fixture predates storefront pricing. Keep its stock and renders. */
+export function priceRackFixture(rack: RoomRackResponse): RoomRackResponse {
+    const garments = rack.garments.map((item) => {
+        const price = clothingPriceUSD(item.id);
+        if (price === undefined || item.currency !== "USD") return item;
+        return {
+            ...item,
+            priceRange: formatRackPrice(price),
+            minPrice: price,
+            maxPrice: price,
+            variants: item.variants.map((variant) => ({ ...variant, price })),
+        };
+    });
+    return { ...rack, garments };
 }
 
 /** The response for /api/room/rack from Printful's product details (any order; newest sync ids lead the uncurated) */

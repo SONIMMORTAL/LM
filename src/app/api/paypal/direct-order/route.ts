@@ -90,6 +90,7 @@ export async function POST(request: NextRequest) {
                     amount: quote.total,
                     subtotal: quote.subtotal,
                     shippingCost: quote.shippingCost,
+                    salesTax: quote.salesTax ?? 0,
                     currency: "USD",
                     payTo,
                     payUrl: result.payUrl,

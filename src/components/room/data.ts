@@ -10,7 +10,7 @@
  * of stale prices.
  */
 
-import type { RoomRackResponse } from "@/lib/room/rack";
+import { priceRackFixture, type RoomRackResponse } from "@/lib/room/rack";
 import { buildVideoShelf, type RoomVideo, type RoomVideosResponse } from "@/lib/room/videos";
 import { LIVE_VIDEOS, LOAF_FILMS_REEL, STATIC_VIDEOS } from "@/lib/video-catalog";
 import { VIDEO_TAPES } from "@/lib/video-tapes";
@@ -62,7 +62,7 @@ export function ensureMerch(): Promise<void> {
         } catch {
             if (process.env.NODE_ENV !== "production") {
                 const { RACK_FIXTURE } = await import("@/lib/room/fixtures/rack-fixture");
-                useRoomStore.getState().setMerch(RACK_FIXTURE, "ready");
+                useRoomStore.getState().setMerch(priceRackFixture(RACK_FIXTURE), "ready");
                 return;
             }
             useRoomStore.getState().setMerch(null, "error");

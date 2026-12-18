@@ -1,6 +1,7 @@
 import { DollarSign, ShoppingBag, TrendingUp, CreditCard, Package } from "lucide-react";
 import { StatCard } from "@/components/admin/StatCard";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { isProductLine, SALES_TAX_LINE } from "@/lib/shop-order-lines";
 
 // Force dynamic rendering for real-time data
 export const dynamic = 'force-dynamic';
@@ -30,13 +31,14 @@ async function getSalesData() {
         // never paid, so they stay out of revenue, order counts and product stats.
         const paidOrders = orders.filter((order) => PAID_STATUSES.has(order.status));
         const paidOrderIds = new Set(paidOrders.map((order) => order.id));
-        // The "Shipping (…)" line on merch orders is order metadata, not a product sold.
-        const soldItems = orderItems.filter(
-            (item) => paidOrderIds.has(item.order_id) && !String(item.product_name ?? "").startsWith("Shipping (")
-        );
+        const products = orderItems.filter(isProductLine);
+        const soldItems = products.filter((item) => paidOrderIds.has(item.order_id));
+        const taxCollected = orderItems.reduce((sum, item) =>
+            item.product_name === SALES_TAX_LINE && paidOrderIds.has(item.order_id)
+                ? sum + Number(item.price) * item.quantity : sum, 0);
 
         // Calculate Stats
-        const totalRevenue = paidOrders.reduce((sum, order) => sum + Number(order.total), 0);
+        const totalRevenue = paidOrders.reduce((sum, order) => sum + Number(order.total), 0) - taxCollected;
         const orderCount = paidOrders.length;
         const avgOrderValue = orderCount > 0 ? totalRevenue / orderCount : 0;
         const productsSold = soldItems.reduce((sum, item) => sum + item.quantity, 0);
@@ -66,7 +68,7 @@ async function getSalesData() {
         // Format Recent Orders
         const recentOrders = orders.slice(0, 10).map((order) => {
             // Find first item name for simplified display
-            const orderSpecificItems = orderItems.filter(item => item.order_id === order.id);
+            const orderSpecificItems = products.filter(item => item.order_id === order.id);
             const productDisplay = orderSpecificItems.length > 0
                 ? orderSpecificItems[0].product_name + (orderSpecificItems.length > 1 ? ` +${orderSpecificItems.length - 1} more` : "")
                 : "Unknown Product";
@@ -83,7 +85,7 @@ async function getSalesData() {
 
         return {
             stats: [
-                { title: "Total Revenue", value: `$${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, change: "---", changeType: "neutral" as const, icon: DollarSign },
+                { title: "Revenue excluding tax", value: `$${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, change: `Tax collected $${taxCollected.toFixed(2)}`, changeType: "neutral" as const, icon: DollarSign },
                 { title: "Paid Orders", value: orderCount.toString(), change: awaitingCount > 0 ? `${awaitingCount} awaiting payment` : "---", changeType: "neutral" as const, icon: ShoppingBag },
                 { title: "Avg Order Value", value: `$${avgOrderValue.toFixed(2)}`, change: "---", changeType: "neutral" as const, icon: CreditCard },
                 { title: "Products Sold", value: productsSold.toString(), change: "---", changeType: "neutral" as const, icon: Package },
@@ -95,7 +97,7 @@ async function getSalesData() {
         console.error("Error fetching sales data:", error);
         return {
             stats: [
-                { title: "Total Revenue", value: "$0.00", change: "Error", changeType: "neutral" as const, icon: DollarSign },
+                { title: "Revenue excluding tax", value: "$0.00", change: "Error", changeType: "neutral" as const, icon: DollarSign },
                 { title: "Orders", value: "0", change: "Error", changeType: "neutral" as const, icon: ShoppingBag },
                 { title: "Avg Order Value", value: "$0.00", change: "Error", changeType: "neutral" as const, icon: CreditCard },
                 { title: "Products Sold", value: "0", change: "Error", changeType: "neutral" as const, icon: Package },

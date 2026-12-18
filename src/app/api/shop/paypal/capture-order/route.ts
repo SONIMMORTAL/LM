@@ -69,7 +69,12 @@ export async function POST(request: NextRequest) {
         expectedMerchantId: process.env.PAYPAL_MERCHANT_ID?.trim() || undefined,
         expectedPayeeEmail: process.env.PAYPAL_PAYEE_EMAIL?.trim() || undefined,
     };
-    const summary = { total: quote.total, shippingCost: quote.shippingCost };
+    const summary = {
+        subtotal: quote.subtotal,
+        shippingCost: quote.shippingCost,
+        salesTax: quote.salesTax ?? 0,
+        total: quote.total,
+    };
 
     try {
         const existing = await findMerchOrderByPayPalOrderId(orderID);

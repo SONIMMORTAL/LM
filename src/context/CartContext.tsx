@@ -1,7 +1,8 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useSyncExternalStore } from "react";
 import { toast } from "react-hot-toast";
+import { clothingPriceUSD } from "@/lib/shop-pricing";
 
 export interface CartItem {
     id: string; // Unique ID (e.g. productID-variantID)
@@ -29,30 +30,38 @@ interface CartContextType {
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
-export function CartProvider({ children }: { children: React.ReactNode }) {
-    const [cart, setCart] = useState<CartItem[]>([]);
-    const [isCartOpen, setIsCartOpen] = useState(false);
-    const [isMounted, setIsMounted] = useState(false);
+function readSavedCart(): CartItem[] {
+    if (typeof window === "undefined") return [];
+    try {
+        const items: CartItem[] = JSON.parse(localStorage.getItem("cart") || "[]");
+        return items.map((item) => {
+            const price = clothingPriceUSD(item.productId);
+            return price !== undefined && (!item.currency || item.currency === "USD")
+                ? { ...item, price }
+                : item;
+        });
+    } catch {
+        return [];
+    }
+}
 
-    // Hydrate cart from local storage on mount
-    useEffect(() => {
-        setIsMounted(true);
-        const savedCart = localStorage.getItem("cart");
-        if (savedCart) {
-            try {
-                setCart(JSON.parse(savedCart));
-            } catch (e) {
-                console.error("Failed to parse cart", e);
-            }
-        }
-    }, []);
+const subscribe = () => () => {};
+
+export function CartProvider({ children }: { children: React.ReactNode }) {
+    // Match the empty SSR cart until hydration completes. Read saved prices only once.
+    const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
+    const [items, setCart] = useState(readSavedCart);
+    const cart = hydrated ? items : [];
+    const [isCartOpen, setIsCartOpen] = useState(false);
 
     // Persist cart to local storage
     useEffect(() => {
-        if (isMounted) {
-            localStorage.setItem("cart", JSON.stringify(cart));
+        try {
+            localStorage.setItem("cart", JSON.stringify(items));
+        } catch {
+            // A blocked or full storage area still allows an in-memory bag.
         }
-    }, [cart, isMounted]);
+    }, [items]);
 
     const addToCart = (newItem: Omit<CartItem, "id">) => {
         const id = `${newItem.productId}-${newItem.variantId}`;

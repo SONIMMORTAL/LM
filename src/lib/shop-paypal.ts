@@ -12,6 +12,7 @@
  *
  * Pure: no database, no mailer. The network probe takes its fetch as a parameter so tests stub it.
  */
+import type { ShopQuote } from "./shop-checkout.ts";
 
 export type PayPalCheckoutMode = "automatic" | "direct";
 
@@ -166,6 +167,44 @@ export function createPayPalModeResolver(options: {
     };
 }
 
+/** Keep shipping and sales tax separate, charging the signed total exactly once. */
+export function merchPayPalPurchaseUnit(quote: ShopQuote, customerName: string) {
+    const money = (value: number) => ({ currency_code: quote.currency, value: value.toFixed(2) });
+    const salesTax = quote.salesTax ?? 0;
+    const a = quote.address;
+    return {
+        custom_id: quote.id,
+        description: "Loaf Wear merch",
+        amount: {
+            ...money(quote.total),
+            breakdown: {
+                item_total: money(quote.subtotal),
+                shipping: money(quote.shippingCost),
+                ...(salesTax > 0 && { tax_total: money(salesTax) }),
+            },
+        },
+        // PayPal validates per-unit tax × quantity against tax_total if itemized.
+        // Tax on delivery and rounding across units can only be represented at order level.
+        items: salesTax > 0 ? undefined : quote.items.map((i) => ({
+            name: i.variantName.slice(0, 127),
+            sku: String(i.syncVariantId),
+            quantity: String(i.quantity),
+            unit_amount: money(i.unitPrice),
+            category: "PHYSICAL_GOODS",
+        })),
+        shipping: {
+            name: { full_name: customerName },
+            address: {
+                address_line_1: a.street,
+                admin_area_2: a.city,
+                ...(a.state ? { admin_area_1: a.state } : {}),
+                ...(a.zip ? { postal_code: a.zip } : {}),
+                country_code: a.country,
+            },
+        },
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Direct pay: the PayPal Payments Standard link
 // ---------------------------------------------------------------------------
@@ -177,6 +216,8 @@ export interface DirectPayLinkInput {
     itemName: string;
     /** Exact amount in USD */
     amount: number;
+    /** Merch orders already include the quoted shipping and tax in the invoice amount. */
+    includesCharges?: boolean;
     /** Our order number; Shadow matches the PayPal payment to the order by it */
     invoice: string;
     returnUrl: string;
@@ -219,6 +260,7 @@ export function buildPayPalDirectUrl(input: DirectPayLinkInput): string {
         business,
         item_name: itemName || `Loaf Records order ${invoice}`,
         amount: formatDirectAmount(input.amount),
+        ...(input.includesCharges && { tax: "0.00", shipping: "0.00" }),
         currency_code: "USD",
         invoice,
         no_shipping: "1",

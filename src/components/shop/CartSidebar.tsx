@@ -217,20 +217,8 @@ export function CartSidebar() {
                             {/* Footer */}
                             {cart.length > 0 && (
                                 <div className="p-6 border-t border-noir-smoke bg-noir-void/50 space-y-4">
-                                    <div className="space-y-2 text-sm text-noir-cloud">
-                                        <div className="flex justify-between">
-                                            <span>Subtotal</span>
-                                            <span className="text-foreground font-medium">
-                                                {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cartTotal)}
-                                            </span>
-                                        </div>
-                                        <div className="flex justify-between">
-                                            <span>Shipping</span>
-                                            <span>Calculated at checkout</span>
-                                        </div>
-                                    </div>
-                                    <div className="pt-4 border-t border-noir-smoke/50 flex justify-between items-center">
-                                        <span className="text-lg font-bold text-foreground">Est. Total</span>
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-lg font-bold text-foreground">Subtotal</span>
                                         <span className="text-xl font-bold text-accent-cyan">
                                             {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cartTotal)}
                                         </span>
@@ -243,7 +231,7 @@ export function CartSidebar() {
                                         <ArrowRight className="w-5 h-5" />
                                     </button>
                                     <p className="text-xs text-center text-noir-ash">
-                                        Final prices &amp; shipping are confirmed with Printful at checkout
+                                        Shipping and applicable NY sales tax are calculated at checkout.
                                     </p>
                                 </div>
                             )}

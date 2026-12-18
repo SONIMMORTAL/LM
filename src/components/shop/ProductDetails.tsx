@@ -18,6 +18,7 @@ import {
 import Link from "next/link";
 import { useCart } from "@/context/CartContext";
 import type { PrintfulProductDetails } from "@/lib/printful";
+import { variantInStock } from "@/lib/shop-rack-catalog";
 import { colorFront, productGallery } from "@/lib/merch-mockups";
 
 interface ProductDetailsProps {
@@ -77,7 +78,7 @@ const sizeCharts: Record<string, SizeChart> = {
         headers: ["Metric", "Fit Details"],
         rows: [
             ["Standard", "One size fits most, adjustable features included."],
-            ["Shipping", "Tracked shipping to the US, Canada, UK, Germany, France and Australia, priced at checkout."]
+            ["Shipping", "US and international delivery where available. You’ll see shipping and applicable NY tax before payment."]
         ]
     }
 };
@@ -96,8 +97,9 @@ export function ProductDetails({ product }: ProductDetailsProps) {
     ) as string[];
 
     // State variables
-    const [selectedColor, setSelectedColor] = useState<string | null>(colors[0] || null);
-    const [selectedSize, setSelectedSize] = useState<string | null>(sizes[0] || null);
+    const first = sync_variants.find(variantInStock) ?? sync_variants[0];
+    const [selectedColor, setSelectedColor] = useState<string | null>(first?.color ?? null);
+    const [selectedSize, setSelectedSize] = useState<string | null>(first?.size ?? null);
     const [manualImage, setManualImage] = useState<string | null>(null);
     const [isSizeChartOpen, setIsSizeChartOpen] = useState(false);
     const [openSpecTab, setOpenSpecTab] = useState<string | null>("fabric");
@@ -129,15 +131,12 @@ export function ProductDetails({ product }: ProductDetailsProps) {
         setSelectedColor(color);
         setManualImage(null);
         const availableSizes = sync_variants
-            .filter((v) => v.color === color)
+            .filter((v) => v.color === color && variantInStock(v))
             .map((v) => v.size)
             .filter(Boolean) as string[];
 
-        if (
-            availableSizes.length > 0 &&
-            (!selectedSize || !availableSizes.includes(selectedSize))
-        ) {
-            setSelectedSize(availableSizes[0]);
+        if (!selectedSize || !availableSizes.includes(selectedSize)) {
+            setSelectedSize(availableSizes[0] ?? sync_variants.find((v) => v.color === color)?.size ?? null);
         }
     };
 
@@ -147,7 +146,8 @@ export function ProductDetails({ product }: ProductDetailsProps) {
             const colorMatch = !selectedColor || v.color === selectedColor;
             const sizeMatch = !selectedSize || v.size === selectedSize;
             return colorMatch && sizeMatch;
-        }) || sync_variants[0];
+        });
+    const inStock = activeVariant && variantInStock(activeVariant);
 
     const ownFront = colorFront(sync_product.id, activeVariant?.color ?? selectedColor);
     const variantImage =
@@ -177,7 +177,7 @@ export function ProductDetails({ product }: ProductDetailsProps) {
     }, []);
 
     const handleAddToCart = () => {
-        if (!activeVariant) return;
+        if (!activeVariant || !inStock) return;
 
         setIsAdding(true);
 
@@ -358,7 +358,7 @@ export function ProductDetails({ product }: ProductDetailsProps) {
                             <div className="flex items-center gap-2 flex-wrap">
                                 {sizes.map((size) => {
                                     const isAvailable = sync_variants.some(
-                                        (v) => (!selectedColor || v.color === selectedColor) && v.size === size
+                                        (v) => (!selectedColor || v.color === selectedColor) && v.size === size && variantInStock(v)
                                     );
                                     return (
                                         <button
@@ -371,7 +371,7 @@ export function ProductDetails({ product }: ProductDetailsProps) {
                                                 }
                                             }}
                                             className={`min-w-[48px] h-11 px-3 rounded-xl text-xs font-bold border tracking-wider transition-all uppercase flex items-center justify-center ${
-                                                selectedSize === size
+                                                isAvailable && selectedSize === size
                                                     ? "bg-accent-cyan text-white border-accent-cyan shadow-glow-sm"
                                                     : isAvailable
                                                     ? "border-noir-smoke text-foreground hover:border-accent-cyan/50 bg-noir-charcoal/80"
@@ -391,13 +391,13 @@ export function ProductDetails({ product }: ProductDetailsProps) {
                     <div className="space-y-4 pt-4 border-t border-noir-smoke">
                         <button
                             onClick={handleAddToCart}
-                            disabled={isAdding || !activeVariant}
+                            disabled={isAdding || !inStock}
                             className={`w-full h-14 bg-accent-cyan text-white font-bold uppercase tracking-widest rounded-xl transition-all active:scale-[0.98] flex items-center justify-center gap-2 text-sm shadow-glow-md ${
                                 isAdded ? "bg-green-700 text-white" : "hover:bg-accent-cyanMuted"
                             }`}
                             type="button"
                         >
-                            {isAdding ? (
+                            {!inStock ? "Currently unavailable" : isAdding ? (
                                 <Loader2 className="w-5 h-5 animate-spin" />
                             ) : isAdded ? (
                                 <>
@@ -412,7 +412,7 @@ export function ProductDetails({ product }: ProductDetailsProps) {
                             )}
                         </button>
                         <p className="text-center text-xs text-noir-cloud tracking-wide">
-                            Secure checkout with PayPal, card or Cash App. Tracked shipping, priced at checkout.
+                            Secure checkout with PayPal, card or Cash App. Shipping and applicable NY tax calculated at checkout.
                         </p>
                     </div>
 
@@ -470,12 +470,8 @@ export function ProductDetails({ product }: ProductDetailsProps) {
                                         transition={{ duration: 0.2 }}
                                         className="overflow-hidden mt-2 text-xs leading-relaxed text-noir-cloud space-y-2"
                                     >
-                                        <p>Every product is printed and shipped on demand for ecological conservation.</p>
-                                        <ul className="list-disc pl-4 space-y-1">
-                                            <li><span className="font-semibold text-foreground">Fulfillment:</span> 2–5 business days.</li>
-                                            <li><span className="font-semibold text-foreground">US Shipping:</span> 3–6 business days via USPS/DHL.</li>
-                                            <li><span className="font-semibold text-foreground">International:</span> 6–12 business days (custom duty details emailed).</li>
-                                        </ul>
+                                        <p>Printful makes and ships your order on demand. You pay shipping based on your items and delivery address. Review the service, cost and any NY sales tax before payment.</p>
+                                        <p>International orders may incur local taxes and import duties on delivery.</p>
                                     </motion.div>
                                 )}
                             </AnimatePresence>
@@ -611,13 +607,13 @@ export function ProductDetails({ product }: ProductDetailsProps) {
 
                         <button
                             onClick={handleAddToCart}
-                            disabled={isAdding || !activeVariant}
+                            disabled={isAdding || !inStock}
                             className={`h-11 px-6 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 shadow-glow-sm ${
                                 isAdded ? "bg-green-700 text-white" : "bg-accent-cyan text-white active:scale-95"
                             }`}
                             type="button"
                         >
-                            {isAdding ? (
+                            {!inStock ? "Unavailable" : isAdding ? (
                                 <Loader2 className="w-4 h-4 animate-spin" />
                             ) : isAdded ? (
                                 <>

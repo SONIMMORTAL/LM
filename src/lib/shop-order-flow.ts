@@ -11,6 +11,8 @@ import {
     type ShopQuote,
 } from "./shop-checkout.ts";
 import type { MerchOrderEmail, MerchPaymentState } from "./shop-email-templates.ts";
+import type { PrintfulOrderItem, PrintfulRetailCosts } from "./printful.ts";
+import { SALES_TAX_LINE } from "./shop-order-lines.ts";
 import { buildPayPalDirectUrl, directPayReturnUrls, PAYPAL_DIRECT_AWAITING_FLAG } from "./shop-paypal.ts";
 
 export interface MerchOrderRow {
@@ -47,7 +49,8 @@ export interface PrintfulDraftRequest {
         email?: string;
         phone?: string;
     };
-    items: Array<{ sync_variant_id: number; quantity: number }>;
+    items: PrintfulOrderItem[];
+    retailCosts?: PrintfulRetailCosts;
     externalId: string;
     shippingMethodId: string;
 }
@@ -118,6 +121,7 @@ export function merchDirectPayUrl(
         business: payment.payTo,
         itemName: `Loaf Wear merch order ${orderNumber}`,
         amount: quote.total,
+        includesCharges: true,
         invoice: orderNumber,
         ...directPayReturnUrls(payment.siteOrigin, orderNumber),
     });
@@ -129,8 +133,42 @@ function paymentMethodLabel(payment: SettledPayment): FulfillmentMeta["method"] 
     return "PayPal";
 }
 
+interface DraftDetails {
+    items: Array<{ syncVariantId: number; quantity: number; unitPrice?: number }>;
+    shippingCost?: number;
+    salesTax?: number;
+}
+
+// Keep prices in the same order as the pending PF variant IDs. Database rows
+// have no guaranteed order, and the store's prices may change before payment.
+function retailFlag(quote: ShopQuote): string {
+    const cents = (value: number) => Math.round(value * 100);
+    const prices = quote.items.map((item) => cents(item.unitPrice)).join(",");
+    return `Retail USD ${cents(quote.shippingCost)} ${cents(quote.salesTax ?? 0)} ${prices}`;
+}
+
+export function deferredDraftDetails(
+    items: NonNullable<FulfillmentMeta["printfulItems"]>,
+    metadata: string,
+    total: number
+): DraftDetails {
+    const match = metadata.match(/\[Retail USD (\d+) (\d+) (\d+(?:,\d+)*)\]/);
+    if (!match) return { items }; // Legacy orders have no reliable variant-to-price mapping.
+    const shipping = Number(match[1]);
+    const tax = Number(match[2]);
+    const prices = match[3].split(",").map(Number);
+    if (prices.length !== items.length || prices.some((price) => !Number.isSafeInteger(price) || price <= 0)) return { items };
+    const subtotal = items.reduce((sum, item, index) => sum + item.quantity * prices[index], 0);
+    if (subtotal + shipping + tax !== Math.round(total * 100)) return { items };
+    return {
+        items: items.map((item, index) => ({ ...item, unitPrice: prices[index] / 100 })),
+        shippingCost: shipping / 100,
+        salesTax: tax / 100,
+    };
+}
+
 export function printfulDraftRequest(
-    quote: Pick<ShopQuote, "items" | "address" | "shippingMethodId">,
+    quote: Pick<ShopQuote, "address" | "shippingMethodId"> & DraftDetails,
     customer: NormalizedCustomer,
     orderNumber: string
 ): PrintfulDraftRequest {
@@ -145,7 +183,18 @@ export function printfulDraftRequest(
             email: customer.email,
             phone: customer.phone,
         },
-        items: quote.items.map((i) => ({ sync_variant_id: i.syncVariantId, quantity: i.quantity })),
+        items: quote.items.map((i) => ({
+            sync_variant_id: i.syncVariantId,
+            quantity: i.quantity,
+            ...(i.unitPrice !== undefined && { retail_price: i.unitPrice.toFixed(2) }),
+        })),
+        ...(quote.shippingCost !== undefined && {
+            retailCosts: {
+                currency: "USD",
+                shipping: quote.shippingCost.toFixed(2),
+                tax: (quote.salesTax ?? 0).toFixed(2),
+            },
+        }),
         externalId: orderNumber,
         shippingMethodId: quote.shippingMethodId,
     };
@@ -176,6 +225,7 @@ export function buildOrderEmail(params: {
         })),
         subtotal: quote.subtotal,
         shippingCost: quote.shippingCost,
+        salesTax: quote.salesTax ?? 0,
         shippingMethod: quote.shippingMethodName,
         total: quote.total,
         paymentMethod: payment.kind === "cashapp_claimed" ? "Cash App" : "PayPal",
@@ -266,6 +316,7 @@ export async function recordMerchOrder(
     if (payment.kind === "paypal_pending") flags.push(`PAYPAL PENDING ${payment.reason}`);
     if (payment.kind === "paypal_review") flags.push(`PAYPAL REVIEW ${payment.reason}`);
     if (paid && !printfulOrderId) flags.push("PRINTFUL DRAFT FAILED - CREATE BY HAND");
+    if (!printfulOrderId) flags.push(retailFlag(quote));
 
     const meta: FulfillmentMeta = {
         method: paymentMethodLabel(payment),
@@ -286,7 +337,7 @@ export async function recordMerchOrder(
     };
 
     try {
-        await deps.insertOrderItems([
+        const rows: MerchOrderItemRow[] = [
             ...quote.items.map((item) => ({
                 order_id: order.id,
                 product_name: item.name,
@@ -301,7 +352,18 @@ export async function recordMerchOrder(
                 quantity: 1,
                 price: quote.shippingCost,
             },
-        ]);
+        ];
+        const salesTax = quote.salesTax ?? 0;
+        if (salesTax > 0) {
+            rows.push({
+                order_id: order.id,
+                product_name: SALES_TAX_LINE,
+                variant_name: quote.address.state,
+                quantity: 1,
+                price: salesTax,
+            });
+        }
+        await deps.insertOrderItems(rows);
     } catch (error) {
         console.error(`Order items for ${orderNumber} not saved:`, error instanceof Error ? error.message : error);
         // Nobody has been charged through us yet: drop the half-saved order and fail, so the

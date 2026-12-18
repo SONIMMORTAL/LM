@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PrintfulError } from "@/lib/printful";
+import { NYJurisdictionError } from "@/lib/ny-jurisdiction";
 import { quoteMerchOrder } from "@/lib/shop-orders";
 import { cleanText, normalizeShippingAddress, validateCartItemsInput, type MerchCartItemInput } from "@/lib/shop-checkout";
 import { RateLimiter } from "@/lib/rate-limit";
@@ -42,7 +43,7 @@ export async function POST(request: NextRequest) {
 
         return NextResponse.json(quote, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
-        if (error instanceof PrintfulError) {
+        if (error instanceof PrintfulError || error instanceof NYJurisdictionError) {
             return NextResponse.json({ error: error.message }, { status: error.statusCode });
         }
         console.error("Shipping rate calculation error:", error instanceof Error ? error.message : error);

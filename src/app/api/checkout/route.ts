@@ -14,8 +14,8 @@ import { RateLimiter } from "@/lib/rate-limit";
 const limiter = new RateLimiter(5, 60000); // 5 requests per minute
 
 /**
- * Merch Cash App checkout. The buyer was shown a signed quote (items, Printful
- * prices, shipping, address) and told to send exactly its total; this records
+ * Merch Cash App checkout. The buyer was shown a signed quote (items, prices,
+ * shipping, tax, address) and told to send exactly its total; this records
  * the order for exactly that quote: no re-pricing, no swapping the shipping
  * rate. The order is saved as `pending` and NO Printful draft is created until
  * Shadow checks Cash App and marks the order Paid in the admin.
@@ -48,7 +48,7 @@ export async function POST(request: NextRequest) {
 
         const payload = verifyShopQuoteToken(body.quoteToken);
         if (!payload) {
-            return fail("Your shipping quote expired. Recalculate shipping before placing the order.", 400, {
+            return fail("Your quote expired. Recalculate shipping and tax. If you already paid, use the same Cash App payment ID and don’t send another payment.", 400, {
                 code: "QUOTE_EXPIRED",
             });
         }
@@ -81,6 +81,7 @@ export async function POST(request: NextRequest) {
             orderNumber: result.orderNumber,
             subtotal: quote.subtotal,
             shippingCost: quote.shippingCost,
+            salesTax: quote.salesTax ?? 0,
             total: quote.total,
             message: "Order submitted! Shadow will verify your Cash App payment and ship your order.",
         });

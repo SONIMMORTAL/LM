@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
+import { nySalesTax, type NYJurisdiction } from "./ny-sales-tax.ts";
 import {
     cleanText,
     FIELD_LIMITS,
@@ -73,6 +74,7 @@ export interface ShopQuote {
     shippingMethodId: string;
     shippingMethodName: string;
     shippingCost: number;
+    salesTax: number;
     subtotal: number;
     total: number;
     currency: string;
@@ -169,10 +171,12 @@ export function buildQuote(params: {
     items: ResolvedMerchItem[];
     rate: MerchShippingRate;
     address: NormalizedShippingAddress;
+    nyJurisdiction: NYJurisdiction | null;
 }): ShopQuote {
     const currency = params.items[0]?.currency || "USD";
     const subtotal = roundCents(params.items.reduce((sum, i) => sum + roundCents(i.unitPrice * i.quantity), 0));
     const shippingCost = roundCents(params.rate.rate);
+    const salesTax = nySalesTax(params.address, params.nyJurisdiction, params.items, shippingCost);
     return {
         id: params.id,
         items: params.items.map((i) => ({
@@ -187,8 +191,9 @@ export function buildQuote(params: {
         shippingMethodId: params.rate.id,
         shippingMethodName: cleanRateName(params.rate.name),
         shippingCost,
+        salesTax,
         subtotal,
-        total: roundCents(subtotal + shippingCost),
+        total: roundCents(subtotal + shippingCost + salesTax),
         currency,
         address: params.address,
     };
@@ -259,6 +264,7 @@ export function quoteFromPayload(p: ShopQuote): ShopQuote {
         shippingMethodId: p.shippingMethodId,
         shippingMethodName: p.shippingMethodName,
         shippingCost: p.shippingCost,
+        salesTax: p.salesTax ?? 0,
         subtotal: p.subtotal,
         total: p.total,
         currency: p.currency,
@@ -284,6 +290,8 @@ export function verifyShopQuoteToken(
 ): ShopQuotePayload | null {
     const payload = verifyToken(token, options.key ?? getShopTokenKey(), options.now ?? Date.now());
     if (!payload || payload.kind !== "quote") return null;
+    // Pre-tax quotes need a new total. Already-created payments use their own verifier.
+    if (typeof payload.salesTax !== "number" || !Number.isFinite(payload.salesTax) || payload.salesTax < 0) return null;
     return payload as unknown as ShopQuotePayload;
 }
 
