@@ -4,7 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { toast } from "react-hot-toast";
-import { announceRoomReady } from "@/components/home/intro-handoff";
+import { announceIntroEligibility, announceRoomReady } from "@/components/home/intro-handoff";
 import { clearPrefetched, prefetchBakeFirstFrame } from "@/lib/room/bake/prefetch";
 import type { RoomTrack } from "@/lib/room/catalog";
 import { autoStartTier, deviceDprCap } from "@/lib/room/device-class";
@@ -273,6 +273,7 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
         }
         const leftAs = flags.room === "on" ? null : readStorage(session, ROOM_OFF_KEY);
         if (!wanted.on || leftAs !== null) {
+            announceIntroEligibility(false);
             void showPoster(route, leftAs !== null ? exitPoster(leftAs) : "chosen");
             return;
         }
@@ -299,6 +300,10 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
             crashCapped: memory.crashCapped,
             override: flags.quality,
         });
+
+        // A manual quality override must never opt an older phone into video playback.
+        const autoTier = autoStart.tier === "high" && (memory.crashCapped || hints.slowNetwork) ? "mid" : autoStart.tier;
+        announceIntroEligibility(autoTier === "high" && decision.tier === "high" && !probe.caveat && !hints.saveData);
 
         if (decision.tier === "2d") {
             void showPoster(route, tierPoster(decision.reason)).then((left) => {
@@ -334,7 +339,7 @@ export function RoomGate({ tracks, tapeTracklists }: RoomGateProps) {
                     decision: {
                         tier,
                         tierReason: decision.reason,
-                        autoTier: autoStart.tier === "high" && (memory.crashCapped || hints.slowNetwork) ? "mid" : autoStart.tier,
+                        autoTier,
                         quality,
                         renderer: probe.renderer,
                         dprCap: deviceDprCap(signals),

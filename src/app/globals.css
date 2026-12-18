@@ -376,7 +376,7 @@ html body {
 
 /* ========================
    Loaf intro — the crew's ten-second film
-   (timings mirror the constants in LoafIntro.tsx)
+   (timings mirror the constants in intro-boot.ts)
    ======================== */
 /* Hidden unless the boot script marked a fresh arrival on the home page. The backdrop is
    the colour of the film's own sky, so wherever the screen is taller or wider than 16:9

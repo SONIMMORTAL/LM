@@ -124,12 +124,12 @@ export function readPhoneViewport(): boolean {
 
 /**
  * LoafIntro's film is over: its boot script marks <html> with intro-done, and a visit that
- * never started it (seen this session, or arrived by client navigation) has no intro-boot.
+ * never started it has neither intro-boot nor a pending mobile decoder check.
  */
 export function introFinished(): boolean {
     if (typeof document === "undefined") return false;
     const classes = document.documentElement.classList;
-    return classes.contains("intro-done") || !classes.contains("intro-boot");
+    return classes.contains("intro-done") || (!classes.contains("intro-boot") && !classes.contains("intro-pending"));
 }
 
 /** Calls back once the intro is over (right away if it already is); returns the cancel */
